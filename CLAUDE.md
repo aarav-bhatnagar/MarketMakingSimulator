@@ -46,6 +46,13 @@ ML-Enhanced Market Making Simulator. This is a C++20 event-driven L2 simulator f
 | `frontend-engineer` | `site/` (F1 from the approved mockup, then M10 with real results), the export contract, canvas replay, Pages deploy, WASM demo (M11) |
 | `backtest-auditor` | Read-only review for leakage, lookahead, optimistic fills and statistics errors |
 
+## Token economy (usage is limited)
+- **Read narrowly.** Grep, then read only the line ranges you need. Don't re-read SPEC.md in full: read the sections your task names.
+- **Keep command output small.** Pipe long output through `| tail -20` or a summary script. Never print data files, full test logs or JSON dumps. Run long jobs (conversion, all-day runs) with only the final summary printed.
+- **Don't poll.** Start long jobs once and check the result when they finish. Don't loop on status checks.
+- **Terse final reports (≤ 300 words):** files changed, test results, key numbers, decisions, open issues. Put long doc text in the files themselves, not in the report.
+- **Stop when the acceptance criteria are met.** No extra polish beyond the milestone.
+
 ## Workflow
 - Work milestone by milestone (SPEC §12). Tick the checkbox when a milestone's acceptance criteria are met.
 - **Documentation:** `README.md` is the front page (links, headline results, quickstart). `docs/PROJECT.md` is the design & evaluation report, and `docs/RESEARCH.md` is the quant research note (keep it consistent when the features, model or hypothesis change). At every milestone, update `docs/PROJECT.md`:
