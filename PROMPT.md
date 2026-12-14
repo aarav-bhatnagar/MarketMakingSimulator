@@ -32,6 +32,19 @@ You are continuing the ML-Enhanced Market Making Simulator.
    - Tick its checkbox in SPEC §12, and record any changed assumptions in SPEC.
    - Update `docs/PROJECT.md`: the relevant sections, decision-log rows, test and audit findings, performance and results with run IDs, and a timeline row with the commit hash.
    - Update the README quickstart and results table if they changed.
+   - **Add images that show the product working and the results**, wherever a picture explains better than text. Examples:
+     - a data-summary chart (M1);
+     - throughput and latency charts, before vs after (M2/M3/M9);
+     - a book-replay or quote screenshot (M4/M5);
+     - feature-importance and forecast plots (M7);
+     - Sharpe CI and PnL charts (M8);
+     - site screenshots and a replay GIF (M10).
+     
+     Rules for images:
+     - Generate them from real runs with a script, never by hand.
+     - Save them in `docs/images/` (PNG/SVG/GIF, ideally under 500 KB each).
+     - Embed them in README.md, docs/PROJECT.md or docs/RESEARCH.md with a caption that names the run ID or the command that produced them.
+     - Label synthetic or illustrative images as such.
    - Commit as `M<n>: <summary>` and **push to `origin/main`**.
 8. **Report.** Say what was built, the evidence (test output and measured numbers, with run IDs), any deviations from SPEC, and what the next milestone is.
 
@@ -39,3 +52,4 @@ Hard rules:
 - Never fabricate or estimate the headline numbers. They come from logged runs only.
 - Never evaluate a test day more than once, and never tune on it.
 - Never commit `data/`.
+- Never fake a screenshot or chart. Images come from real code and real runs; anything synthetic is labelled.
