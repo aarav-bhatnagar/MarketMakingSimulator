@@ -159,7 +159,7 @@ export default function Paper() {
           <div className="kicker-mono">WORKING PAPER · v0.3 · DECEMBER 2026</div>
           <h1>Learning to quote: order-book signals for Avellaneda–Stoikov market making</h1>
           <div className="byline">
-            <span>[YOUR NAME]</span>
+            <span>Aarav Bhatnagar</span>
             <a href={`${REPO}/blob/main/docs/PROJECT.md`}>Design report</a>
             <a href={`${REPO}/blob/main/docs/RESEARCH.md`}>Research note</a>
             <a href={REPO}>Source code</a>
