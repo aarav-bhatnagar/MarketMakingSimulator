@@ -1,0 +1,45 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build release",
+      "type": "shell",
+      "command": ".\\build.bat release",
+      "options": { "cwd": "${workspaceFolder}", "shell": { "executable": "cmd.exe", "args": ["/d", "/c"] } },
+      "problemMatcher": ["$msCompile"],
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "build debug",
+      "type": "shell",
+      "command": ".\\build.bat debug",
+      "options": { "cwd": "${workspaceFolder}", "shell": { "executable": "cmd.exe", "args": ["/d", "/c"] } },
+      "problemMatcher": ["$msCompile"],
+      "group": "build"
+    },
+    {
+      "label": "test C++",
+      "type": "shell",
+      "command": ".\\build.bat test",
+      "options": { "cwd": "${workspaceFolder}", "shell": { "executable": "cmd.exe", "args": ["/d", "/c"] } },
+      "problemMatcher": ["$msCompile"],
+      "group": { "kind": "test", "isDefault": true }
+    },
+    {
+      "label": "test Python",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python -m pytest -q",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "site dev server",
+      "type": "shell",
+      "command": "npm --prefix site run dev",
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": []
+    }
+  ]
+}

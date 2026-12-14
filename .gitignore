@@ -1,0 +1,34 @@
+# data (never committed; see SPEC.md "Data")
+data/
+
+# C++ build outputs
+bin/
+build/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.exp
+*.lib
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# results: only curated summaries are committed
+results/*
+!results/.gitkeep
+!results/summary/
+
+# site
+site/node_modules/
+site/dist/
+
+# editor / OS
+.vs/
+*.swp
+Thumbs.db
+.DS_Store
+.claude/settings.local.json
