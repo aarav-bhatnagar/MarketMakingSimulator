@@ -109,7 +109,7 @@ Record (16 bytes): int64 ts_us (local time of the feature snapshot), float32 val
 |---|---|
 | `types.hpp` | `Event`, file headers, `Px`/`Qty` integer types, side enums |
 | `event_reader` | Streaming `.evt` reader: a buffered `std::ifstream` in the core, and an optional memory-mapped reader in `apps/` |
-| `order_book` | L2 book. A dense ladder (array indexed by `price_ticks − base`) covers a window around mid and recenters when needed. A sorted fallback (`std::map`) holds far levels. Best bid/ask are tracked incrementally. Depth-N queries are supported. **No heap allocation per event** in steady state. |
+| `order_book` | L2 book. A dense ladder (array indexed by `price_ticks − base`) covers a window around mid, by default 2^21 ticks. That size is needed because Binance diff streams update the full depth: a narrow 2^15 window sent 6% of updates to the far store. It recenters when needed. Two-level bitmaps per side find the next best level. A sorted flat `std::vector` with reserved capacity holds far levels, with no node allocation. **Snapshot rule:** only book rows drive the reset; trade rows never start or end a snapshot block. Best bid/ask are tracked incrementally. Depth-N queries are supported. **No heap allocation per event** in steady state. |
 | `order_pool` | Fixed-capacity pool of `Order` nodes with an index-based free list. No `new`/`delete` per order; nodes are reused. |
 | `id_map` | Open-addressing flat hash map from order ID to pool index, pre-sized. Gives O(1) cancel and modify lookup without per-insert allocation. |
 | `matching_engine` | **L3 price-time-priority matching engine** (§4.1). |
@@ -176,6 +176,11 @@ The **randomized differential test** runs millions of random operations on both 
 ### 4.2 Benchmark methodology
 
 - Release build (`/O2`); a warm-up phase; the median of ≥ 5 repetitions; the CPU, compiler and flags are reported.
+- **L2 replay:**
+  - Each file is preloaded one at a time, because the days are 2.4–7 GB each.
+  - A run's total is the sum of its per-file times. The headline is total events ÷ the median run total.
+  - The `apply`, `apply+query` and `apply+io` modes are reported separately, with `apply+io` measured on a warm OS cache.
+  - Headline numbers are measured only on an idle machine on AC power.
 - Per-op latency uses `__rdtsc` around each operation. The TSC frequency is calibrated against `steady_clock`, and the empty-timer overhead is measured and subtracted. Results are reported in ns as p50, p99 and p99.9.
 - Every optimisation is logged in `docs/PROJECT.md` §10 with before/after throughput and p99, for example "pooled nodes: p99 add X → Y ns".
 - **Undefined-behaviour checks:** `.uild.bat asan` builds and runs the test suite with `/fsanitize=address`.
@@ -327,7 +332,7 @@ Commit and push to `origin/main` at the completion of each milestone. The front-
   - tick and lot sizes are verified from the data;
   - a summary table lists events per file;
   - the total is ≥ 10M events, including at least one BTC and one ETH day.
-- [ ] **M2 Book + bench.** `event_reader`, `order_book`, `bench`. *Accept:*
+- [x] **M2 Book + bench.** `event_reader`, `order_book`, `bench`. *Accept:*
   - doctest covers snapshot reset, level delete, depth queries, and recentering;
   - the book matches a naive `std::map` reference book at every batch end on a full day (randomized checks);
   - `bench` reports events/s over all files.

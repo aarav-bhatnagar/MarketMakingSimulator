@@ -2,7 +2,7 @@
 
 > This document tells the story of the project: what was built, why it was built that way, how it was tested, and what the results show. **SPEC.md** is the precise build contract (formats, models, milestones). **This file** explains the reasoning and the evidence behind it. Sections fill in as milestones complete. A section marked *Pending (Mn)* has not been reached yet.
 
-**Status:** M0 (scaffold) complete. Last updated 2026-12-14.
+**Status:** M0 and M2 (L2 book + bench) complete; M1 (data) in final checks. Last updated 2026-12-14.
 
 ## Contents
 1. [Motivation & goals](#1-motivation--goals)
@@ -126,8 +126,25 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 **Dataset statistics** *(Pending (M1): events per file, book vs trade split, snapshot counts, tick and lot sizes verified from data.)*
 
 ## 6. Simulator design
-*Pending (M2–M4).* This section will cover:
-- the L2 replay book's data structure, with the alternatives benchmarked;
+### 6.1 L2 order book (M2)
+
+**Structure**
+- Each side is a dense array of quantities indexed by `price − base`, so update, delete and lookup are O(1).
+- Each side has a **two-level bitmap**: one bit per tick, plus one summary bit per 64-bit word. When the best level empties, the next one is found with `countl_zero`/`countr_zero`.
+- Levels outside the window go in a sorted flat vector.
+- There is no heap allocation, no exception and no virtual call per event.
+
+**The window size came from the data, not from theory**
+- Binance diff streams update the *whole* depth. At the end of BTC 2024-12-01 the book held 30,612 bid and 18,872 ask levels.
+- With a 2^15-tick window, 6% of updates spilled into the far store and throughput fell to 20–28M events/s.
+- With 2^21 ticks (BTC ±$104k, about 32 MiB), the same day has just 506 far updates.
+
+**Checked against reality**
+- `validate` replays every day through both the fast book and a `std::map` reference book, comparing the best prices and top 10 levels at every one of **112.4M batch ends**.
+- Result: **0 mismatches on all 24 days**, 0 crossed or locked books, and 1–7 snapshot resets per day handled.
+- About 3% of rows delete levels that were never in the 1000-level snapshot. These are expected, and they are counted, not treated as errors.
+
+*Still pending (M3–M4):*
 - the **L3 matching engine**:
   - price-time priority;
   - the add, cancel, modify, partial-fill and full-fill semantics;
@@ -153,7 +170,12 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 - the bootstrap implementation and its validation on synthetic data.
 
 ## 9. Testing strategy
-*Pending (from M1).* This section will cover:
+**M2 tests:**
+- 19 doctest cases with 4,160 assertions, covering snapshots, deletes, best-price scans across bitmap words, recentering, the far fallback and depth queries.
+- Randomized equivalence against the reference book: 1M ops at a narrow window, and 500k ops at the default window.
+- `validate` on all 24 real days: 0 mismatches. I independently re-ran it on ETH 2025-06-01 (97M events): 0 mismatches.
+
+*Still pending:*
 - the unit-test inventory;
 - the equivalence test against a reference order book;
 - the no-lookahead perturbation test;
@@ -161,7 +183,14 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 - a log of `backtest-auditor` findings and how each was resolved.
 
 ## 10. Performance engineering
-*Pending (M2, M3, M9).* This section will cover:
+**M2 L2 replay: preliminary numbers.** Measured on a machine that was *not* idle, so these are not headline-grade.
+- Over all 24 days (2.66B events), `apply` with I/O excluded runs at a median **94.1M events/s**, and per-file rates vary from 65 to 167M/s.
+- With a best-price and depth-5 query at every batch end it runs at 71.7M/s. Streaming from disk (warm cache) gives 55.1M/s.
+- Against the `std::map` reference book on the same two days: **128.0M vs 8.0M events/s, about 16× faster**.
+- The headline figure will be re-measured on an idle machine at M9.
+- Optimisation ideas logged for M9: LTCG or an inline fast path for `apply`, and prefetching ladder slots.
+
+*Still to come:*
 - the benchmark method: warm-up, median of 5 runs, and per-op `__rdtsc` latency with the timer overhead subtracted;
 - L2 replay throughput in events/s;
 - matching-engine throughput in orders/s and p50/p99/p99.9 latency per operation, from Google Benchmark and the latency harness;
@@ -200,6 +229,7 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-14 | Add an L3 price-time-priority matching engine, and run our quotes as real orders in it on top of L2→L3 reconstructed queues | Only track a statistical `queue_ahead` counter on the L2 book | Queue position becomes explicit FIFO instead of a formula. The engine is also a strong standalone component, with ops, edge cases, O(1) cancel and pools, benchmarked on realistic flow. |
 | 2026-12-14 | Matching engine: dense price ladder + intrusive FIFO lists + ID→pool-index hash map + pre-allocated pool; keep a `std::map`/`std::list` v0 | Use `std::map` levels only; per-order heap allocation | O(1) add, cancel and modify with no steady-state allocation and cache-friendly layouts. v0 serves as both the correctness oracle and the "before" benchmark. |
 | 2026-12-14 | Per-op latency harness (`__rdtsc`, overhead-subtracted) plus vendored Google Benchmark | Google Benchmark only | Google Benchmark reports mean time per iteration well, but the p99 latency per operation needs every operation timed individually. |
+| 2026-12-14 | L2 window 2^21 ticks, far levels in a sorted flat vector | Narrow window + `std::map` fallback | Real diff streams update the full depth. A narrow window sent 6% of updates to the slow path; the wide window keeps it near 0, and a flat vector avoids node allocations. |
 | 2026-12-14 | Sharpe on 1-min mark-to-mid PnL, 365-day annualization; walk-forward with one-shot test days; paired stationary-bootstrap CIs | Daily Sharpe; k-fold CV | 1-min sampling gives enough observations from about 20 test days. k-fold would leak future information in time series. |
 
 ## 14. Timeline
@@ -208,6 +238,7 @@ Known from the design, and to be expanded with evidence:
 |---|---|---|---|
 | Repo initialised | 2026-12-14 | `26cd70d` | README only |
 | M0 Scaffold | 2026-12-14 | `c83ea82` | Spec, agents, build tooling, venv, site placeholder; this doc added afterwards |
+| M2 L2 book + bench | 2026-12-14 | (this commit) | 0 mismatches on 24 days; ~94M ev/s preliminary; 16× over std::map |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:
