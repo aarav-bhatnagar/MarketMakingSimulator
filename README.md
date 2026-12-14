@@ -4,13 +4,15 @@
 
 This project replays real Binance BTC and ETH order-book data in an event-driven C++ simulator. It runs an Avellaneda-Stoikov market maker that uses LightGBM order-book-imbalance signals. The simulator models latency, exchange fees, queue-aware fills and inventory risk, and evaluates the strategy out of sample with walk-forward validation and block-bootstrap confidence intervals.
 
-> **Status:** in development. M0 (scaffold) is complete. See the [milestones in SPEC.md](SPEC.md#12-milestones).
+> **Status:** in development. M0 (scaffold), M1 (data) and M2 (L2 order book) are complete. See the [milestones in SPEC.md](SPEC.md#12-milestones).
 > **Live site:** *coming with the F1 front-end track.*
 
 ## Headline results
 
 | Claim | Result | Evidence |
 |---|---|---|
+| Real market data replayed | **2.66B events** (2.58B L2 updates + 87M trades), 24 BTC/ETH days, Dec 2024 → Nov 2025 | [data summary](results/summary/data_summary.md) |
+| L2 book correctness | **0 mismatches** against exchange snapshots on all 24 days | `validate` (M2), [PROJECT §6.1](docs/PROJECT.md#61-l2-order-book-m2) |
 | L2 book rebuild throughput (10M+ BTC/ETH updates) | *pending M9* | run ID |
 | Matching engine: orders/s; p50/p99 add-order latency (v0 → optimised) | *pending M3* | run ID |
 | Out-of-sample net Sharpe, AS → AS + LightGBM (95% CI) | *pending M8* | run ID |
@@ -63,4 +65,17 @@ npm --prefix site install
 npm --prefix site run dev
 ```
 
-Data download, conversion and backtest commands will be added here as milestones M1–M7 land.
+Market data (about 16 GB download, 85 GB converted; it lives in the gitignored `data/` folder):
+
+```bat
+set PYTHONPATH=python
+:: Download 24 days of Binance BTC/ETH L2 + trades (Tardis.dev free samples)
+.venv\Scripts\python -m mmml.data.download --symbols BTCUSDT ETHUSDT --start 2024-12 --end 2025-11
+:: Convert to the binary .evt format and write the summary table
+.venv\Scripts\python -m mmml.data.convert
+.venv\Scripts\python -m mmml.data.summary
+:: Rebuild the L2 book on every day and check it against the snapshots
+bin\release\validate.exe data\bin\BTCUSDT_20250601.evt
+```
+
+Backtest commands will be added here as milestones M4–M7 land.

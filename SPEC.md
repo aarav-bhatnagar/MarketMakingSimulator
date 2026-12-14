@@ -60,6 +60,13 @@ Semantics:
 - Rows with `is_snapshot=true` form a full book snapshot. One appears at the start of the day, and more can appear after a reconnect. A snapshot block that follows non-snapshot rows **resets the book**.
 - In `trades`, `side` is the aggressor side.
 
+Verified across all 24 days in M1 (`results/summary/data_summary.md`):
+- **2,664,257,228 events** (2,576,858,996 book rows and 87,398,232 trades), 71.6M–219.1M per day.
+- No `local_timestamp` or `timestamp` inversions in any source file. Feed latency (`local − exch`) is never negative; p50 is 2.6–3.7 ms and p99 is 5.5–13.9 ms.
+- **Mid-day snapshot resets are common:** 1–7 blocks per day, each about 2,000 rows (≈1,000 levels a side).
+- **Trades can arrive before the first book snapshot** (the book starts 0.7–2.0 s after midnight). The engine skips trades until a book exists.
+- Level deletes (`amount == 0`) are 15–21% of BTC book rows and 4–9% of ETH book rows.
+
 **Caveat (also stated in the README and on the site):** the days are non-contiguous, one per month. Walk-forward therefore runs over a sequence of independent days. The book is rebuilt from each day's opening snapshot, and no state carries over between days.
 
 ### 3.1 Binary event file `.evt` (little-endian)
@@ -92,7 +99,11 @@ The converter fails loudly in these cases:
 
 - a price or quantity is not an exact multiple of tick or lot (allowing for float tolerance);
 - timestamps are negative;
-- the book is crossed after a batch completes, beyond a logged tolerance count.
+- nulls, unknown sides, a wrong symbol, non-positive prices or zero-size trades.
+
+The crossed-book check is done in C++ (`validate`, M2), not in the converter: it needs a full book rebuild. It found 0 crossed books on all 24 days.
+
+The converter is written with **pyarrow** (not polars). It spills to disk and does one stable argsort on `local_ts`, which keeps peak memory at about 5.4 GiB on the largest day.
 
 ### 3.2 Signal stream `.sig`
 
@@ -327,7 +338,7 @@ Commit and push to `origin/main` at the completion of each milestone. The front-
   - every mock number is visibly labelled.
 
 - [x] **M0 Scaffold.** Docs, agents, `build.bat`, venv, vendored headers, site scaffold. *Accept:* `.\build.bat all` passes; pytest passes; `npm --prefix site run build` passes.
-- [ ] **M1 Data.** `mmml.data.download` (resumable, retries, skip-if-present) and `mmml.data.convert` (polars → `.evt`) for 24 symbol-days. *Accept:*
+- [x] **M1 Data.** `mmml.data.download` (resumable, retries, skip-if-present) and `mmml.data.convert` (pyarrow → `.evt`) for 24 symbol-days. *Accept:*
   - the converter unit tests pass;
   - tick and lot sizes are verified from the data;
   - a summary table lists events per file;
