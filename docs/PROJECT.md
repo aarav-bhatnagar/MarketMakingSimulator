@@ -312,6 +312,13 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-14 | Adopt all audit A1 findings before writing the execution sim and ML code | Fix issues as they come up during M4–M8 | Fixing the design is cheap now. Fixing after test-day results exist would be tuning on the test set. |
 | 2026-12-14 | Validation tuning maximises mean net PnL with a fill floor, not Sharpe | Maximise Sharpe | With negative edge per fill, a strategy can raise its Sharpe just by trading less (audit A1-B6). |
 
+| 2026-12-14 | M6: OFI evaluated at book batch ends | per row; per sample | Rows within a batch are transient states of one exchange message, so per-row OFI depends on row order. Per sample would lose the intra-interval flow. |
+| 2026-12-14 | M6: OFI normalised by the mean L1 depth over the same batch ends | current L1 depth; time-weighted depth; raw lots | Scale-free across BTC and ETH. Integer sums keep it exact and reproducible in Python. |
+| 2026-12-14 | M6: Windows from integer time buckets (gcd(grid, 100) ms) plus running sums | ring buffer of events with eviction | Fixed memory (300 buckets) and no growth. It is exact for (T−W, T] because W and T are bucket multiples. Integer sums do not drift. |
+| 2026-12-14 | M6: Clear all windows at every snapshot block | keep windows and drop only the OFI baseline | Mid-day resets follow 0.9–2.1 s feed gaps (measured on ETH 2025-02/05/10). Pre-gap state may be stale (audit A1-S4). |
+| 2026-12-14 | M6: Gap mask as an offline post-pass | causal (silence timeout) | A1 defines a gap retrospectively. Keeping the engine causal keeps the no-lookahead test meaningful. The mask only removes rows. |
+| 2026-12-14 | M6: `grid_ms` must divide 1000 | arbitrary grid | Return windows are whole seconds of grid samples. |
+| 2026-12-14 | M6: Window totals (not per-second rates) for trade count and volume | rates | The names say "over W". Trees are scale-invariant. |
 | 2026-12-14 | Sharpe on 1-min mark-to-mid PnL, 365-day annualization; walk-forward with one-shot test days; paired stationary-bootstrap CIs | Daily Sharpe; k-fold CV | 1-min sampling gives enough observations from about 20 test days. k-fold would leak future information in time series. |
 
 ## 14. Timeline
