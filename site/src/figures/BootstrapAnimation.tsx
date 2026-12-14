@@ -1,0 +1,392 @@
+import { useCallback, useRef, useState } from 'react'
+import { FONT, line, polyPath, text, useCanvasFigure } from '../lib/canvas'
+import { prefersReducedMotion, useInView, useTicker } from '../lib/motion'
+
+// Port of BootstrapAnimation.dc.html: a stationary block bootstrap of the
+// Sharpe ratio on 240 synthetic, autocorrelated 1-minute PnL values (4 days x
+// 60 min), 200 resamples, blocks truncated at day boundaries. About 700 marks
+// per frame, so it is drawn on one canvas; the frame index advances on an
+// 80 ms tick only while playing and on screen. Illustrative data.
+
+const W = 1100
+const H = 482
+
+interface Block {
+  s: number
+  L: number
+  dst: number
+  cut: boolean
+}
+interface Frame {
+  r: number
+  b: number
+  done: number
+  slow: boolean
+  ci?: number
+}
+
+function rng(seed: number) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+function sharpe(xs: number[]) {
+  let m = 0
+  for (const x of xs) m += x
+  m /= xs.length
+  let v = 0
+  for (const x of xs) v += (x - m) * (x - m)
+  v /= xs.length - 1
+  return m / Math.sqrt(v)
+}
+function quantile(sorted: number[], q: number) {
+  const h = (sorted.length - 1) * q
+  const lo = Math.floor(h)
+  const hi = Math.ceil(h)
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (h - lo)
+}
+
+function build() {
+  const D = 4
+  const M = 60
+  const N = D * M
+  const R = 200
+  const P = 0.1
+  const r1 = rng(20241201)
+  const gauss = () => {
+    const u = Math.max(1e-12, r1())
+    const v = r1()
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v)
+  }
+  const sig = [1.0, 1.45, 0.8, 1.2]
+  const phi = 0.62
+  const mu = 0.22
+  const pnl: number[] = []
+  for (let d = 0; d < D; d++) {
+    let e = 0
+    for (let i = 0; i < M; i++) {
+      e = phi * e + sig[d] * gauss()
+      pnl.push(mu * sig[d] + e * 0.8)
+    }
+  }
+  const obs = sharpe(pnl)
+  const r2 = rng(7919)
+  const res: { blocks: Block[]; sh: number }[] = []
+  for (let k = 0; k < R; k++) {
+    const blocks: Block[] = []
+    let filled = 0
+    while (filled < N) {
+      const s = Math.min(N - 1, Math.floor(r2() * N))
+      const dayEnd = (Math.floor(s / M) + 1) * M
+      const raw = 1 + Math.floor(Math.log(Math.max(1e-12, r2())) / Math.log(1 - P))
+      const L = Math.min(raw, dayEnd - s, N - filled)
+      blocks.push({ s, L, dst: filled, cut: raw > dayEnd - s && L === dayEnd - s })
+      filled += L
+    }
+    const vals = new Array<number>(N)
+    for (const b of blocks) for (let j = 0; j < b.L; j++) vals[b.dst + j] = pnl[b.s + j]
+    res.push({ blocks, sh: sharpe(vals) })
+  }
+  const sorted = res.map((r) => r.sh).sort((a, b) => a - b)
+  const ciLo = quantile(sorted, 0.025)
+  const ciHi = quantile(sorted, 0.975)
+  let lo = Math.min(sorted[0], obs)
+  let hi = Math.max(sorted[R - 1], obs)
+  const pad = (hi - lo) * 0.08
+  lo -= pad
+  hi += pad
+  const rawStep = (hi - lo) / 5
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)))
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= rawStep)!
+  const NB = 24
+  const bw = (hi - lo) / NB
+  const bin = res.map((r) => Math.max(0, Math.min(NB - 1, Math.floor((r.sh - lo) / bw))))
+  const stackIdx: number[] = []
+  const counts = new Array<number>(NB).fill(0)
+  for (let k = 0; k < R; k++) {
+    stackIdx.push(counts[bin[k]])
+    counts[bin[k]]++
+  }
+  const maxCount = Math.max(...counts)
+  const frames: Frame[] = []
+  for (let i = 0; i < 10; i++) frames.push({ r: 0, b: 0, done: 0, slow: true })
+  for (let k = 0; k < R; k++) {
+    const nb = res[k].blocks.length
+    if (k === 0) {
+      for (let b = 1; b <= nb; b++) for (let t = 0; t < 3; t++) frames.push({ r: k, b, done: b === nb ? 1 : 0, slow: true })
+    } else if (k === 1) {
+      for (let b = 1; b <= nb; b++) frames.push({ r: k, b, done: b === nb ? 2 : 1, slow: true })
+    } else if (k === 2) {
+      for (let b = 2; b <= nb + 1; b += 2)
+        frames.push({ r: k, b: Math.min(b, nb), done: Math.min(b, nb) === nb ? 3 : 2, slow: true })
+    } else if (k < 20) {
+      frames.push({ r: k, b: nb, done: k + 1, slow: false })
+      frames.push({ r: k, b: nb, done: k + 1, slow: false })
+    } else frames.push({ r: k, b: nb, done: k + 1, slow: false })
+    if (k < 3) for (let t = 0; t < 12; t++) frames.push({ r: k, b: nb, done: k + 1, slow: true })
+  }
+  const ciStart = frames.length
+  for (let t = 0; t < 95; t++) frames.push({ r: R - 1, b: res[R - 1].blocks.length, done: R, slow: false, ci: t })
+  return {
+    D, M, N, R, pnl, obs, res, ciLo, ciHi, lo, hi, step, NB, bw, bin, stackIdx, maxCount, frames, ciStart,
+    amp: 44 / Math.max(...pnl.map(Math.abs)),
+  }
+}
+type Sim = ReturnType<typeof build>
+let SIM: Sim | null = null
+const sim = () => (SIM ??= build())
+
+const f3 = (v: number) => (v < 0 ? '−' : '') + Math.abs(v).toFixed(3)
+
+function frameInfo(S: Sim, f: number) {
+  const fr = S.frames[Math.max(0, Math.min(S.frames.length - 1, f))]
+  const res = S.res[fr.r]
+  const blocks = res.blocks.slice(0, fr.b)
+  const curB = fr.slow && fr.b > 0 && !(fr.done > fr.r) ? blocks[blocks.length - 1] : null
+  const lastB = fr.slow && fr.b > 0 ? blocks[blocks.length - 1] : null
+  const showB = curB || (lastB && fr.done === fr.r + 1 && fr.r < 3 ? lastB : null)
+  return { fr, res, blocks, showB }
+}
+
+function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
+  const { fr, res, blocks, showB } = frameInfo(S, f)
+  const mono = FONT.mono
+  const X0 = 40
+  const X1 = 720
+  const GAP = 14
+  const pitchT = (X1 - X0 - GAP * (S.D - 1)) / S.N
+  const pitchB = (X1 - X0) / S.N
+  const xT = (i: number) => X0 + i * pitchT + Math.floor(i / S.M) * GAP
+  const xB = (i: number) => X0 + i * pitchB
+  const bwT = pitchT * 0.72
+  const bwB = pitchB * 0.72
+  const zT = 135
+  const zB = 325
+  const posF = 'hsl(216,56%,56%)'
+  const negF = '#8E9098'
+  const bar = (x: number, w: number, z: number, v: number, hi: boolean) => {
+    const h = Math.max(0.6, Math.abs(v) * S.amp)
+    ctx.fillStyle = hi ? (v >= 0 ? '#1F4E99' : '#4A4D55') : v >= 0 ? posF : negF
+    ctx.fillRect(x, v >= 0 ? z - h : z, w, h)
+  }
+
+  ctx.fillStyle = '#FDFDFB'
+  ctx.fillRect(0, 0, W, H)
+  text(ctx, 'STATIONARY BLOCK BOOTSTRAP OF THE SHARPE RATIO', 40, 26, { size: 12.5, fill: '#6B6E76', weight: 600, ls: 0.06 })
+  text(ctx, 'resamples: ' + fr.done + ' of 200 shown (real analysis: 10,000)', 1060, 26, {
+    size: 13,
+    fill: '#16181D',
+    family: mono,
+    anchor: 'end',
+  })
+  line(ctx, 40, 38, 1060, 38, '#E3E2DC', 1)
+  text(ctx, 'OBSERVED · 1-MINUTE NET PNL · 4 TEST DAYS', 40, 60, { size: 12, fill: '#6B6E76', ls: 0.06 })
+  for (let d = 0; d < 4; d++) text(ctx, 'TEST DAY ' + (d + 1), xT(d * S.M), 80, { size: 11, fill: '#6B6E76', family: mono })
+
+  let sx0 = 0
+  let sx1 = 0
+  if (showB) {
+    sx0 = xT(showB.s) - 1
+    sx1 = xT(showB.s + showB.L - 1) + bwT + 1
+    ctx.fillStyle = 'hsl(12,58%,93%)'
+    ctx.fillRect(sx0, 86, sx1 - sx0, 98)
+  }
+  line(ctx, 40, zT, 720, zT, '#C9C7BF', 0.75)
+  text(ctx, '0', 33, zT + 4, { size: 11, fill: '#6B6E76', family: mono, anchor: 'end' })
+  S.pnl.forEach((v, i) => bar(xT(i), bwT, zT, v, !!showB && i >= showB.s && i < showB.s + showB.L))
+  for (const d of [1, 2, 3]) {
+    const x = xT(d * S.M) - GAP / 2 - (pitchT - bwT) / 2
+    line(ctx, x, 70, x, 192, '#16181D', 0.75, [2, 3])
+  }
+  ctx.globalAlpha = 0.32
+  ctx.fillStyle = '#B4442C'
+  for (const b of blocks) if (b !== showB) ctx.fillRect(xT(b.s), 187, xT(b.s + b.L - 1) + bwT - xT(b.s), 3)
+  ctx.globalAlpha = 1
+
+  let status = 'Blocks are drawn with replacement and copied left to right.'
+  if (showB) {
+    const dx0 = xB(showB.dst) - 1
+    const dx1 = xB(showB.dst + showB.L - 1) + bwB + 1
+    line(ctx, sx0, 187, sx1, 187, '#B4442C', 1.5)
+    polyPath(ctx, [sx0, 190, sx1, 190, dx1, 276, dx0, 276])
+    ctx.globalAlpha = 0.07
+    ctx.fillStyle = '#B4442C'
+    ctx.fill()
+    ctx.globalAlpha = 0.7
+    ctx.strokeStyle = '#B4442C'
+    ctx.lineWidth = 0.75
+    ctx.stroke()
+    ctx.globalAlpha = 1
+    if (showB.cut) {
+      const right = sx1 + 4 + 110 > X1
+      text(ctx, 'cut at day boundary', right ? sx1 - 2 : sx1 + 4, 203, {
+        size: 11,
+        fill: '#B4442C',
+        anchor: right ? 'end' : 'start',
+      })
+    }
+    const day = Math.floor(showB.s / S.M) + 1
+    const m0 = (showB.s % S.M) + 1
+    const m1 = m0 + showB.L - 1
+    status = `block ${blocks.length}: day ${day}, min ${m0}${showB.L > 1 ? '–' + m1 : ''} (${showB.L} min${showB.cut ? ', cut at day end' : ''})`
+  } else if (fr.b > 0 && fr.done > fr.r) {
+    status = res.blocks.length + ' blocks, mean length ' + (S.N / res.blocks.length).toFixed(1) + ' min'
+  }
+
+  // resample strip
+  blocks.forEach((b, j) => {
+    ctx.fillStyle = showB === b ? 'hsl(12,58%,93%)' : j % 2 ? '#F4F3EE' : '#FDFDFB'
+    ctx.fillRect(xB(b.dst) - pitchB * 0.14, 278, b.L * pitchB, 94)
+  })
+  line(ctx, 40, zB, 720, zB, '#C9C7BF', 0.75, blocks.length ? null : [2, 3])
+  text(ctx, '0', 33, zB + 4, { size: 11, fill: '#6B6E76', family: mono, anchor: 'end' })
+  const map = new Int32Array(S.N).fill(-1)
+  for (const b of blocks) for (let j = 0; j < b.L; j++) map[b.dst + j] = b.s + j
+  for (let i = 0; i < S.N; i++)
+    if (map[i] >= 0) bar(xB(i), bwB, zB, S.pnl[map[i]], !!showB && i >= showB.dst && i < showB.dst + showB.L)
+  text(ctx, 'RESAMPLE ' + (fr.r + 1) + ' · 240 MIN · BLOCKS COPIED LEFT TO RIGHT', 40, 394, { size: 12, fill: '#6B6E76', ls: 0.06 })
+  text(ctx, status, 40, 414, { size: 12, fill: '#3D4048', family: mono })
+  if (fr.done > fr.r && fr.b > 0)
+    text(ctx, 'Sharpe of this resample: ' + f3(res.sh), 720, 414, { size: 12, fill: '#16181D', family: mono, anchor: 'end' })
+
+  // histogram (dot plot)
+  const HX0 = 780
+  const HX1 = 1060
+  const base = 370
+  const sx = (v: number) => HX0 + ((v - S.lo) / (S.hi - S.lo)) * (HX1 - HX0)
+  const binPx = (HX1 - HX0) / S.NB
+  const dy = Math.min(binPx, 240 / S.maxCount)
+  const rad = Math.max(1.5, Math.min(binPx, dy) / 2 - 0.7)
+  const ci = fr.ci !== undefined
+  text(ctx, 'RESAMPLED SHARPE RATIOS', 780, 60, { size: 12, fill: '#6B6E76', ls: 0.06 })
+  for (let k = 0; k < fr.done; k++) {
+    const sh = S.res[k].sh
+    const inside = sh >= S.ciLo && sh <= S.ciHi
+    ctx.beginPath()
+    ctx.arc(HX0 + (S.bin[k] + 0.5) * binPx, base - (S.stackIdx[k] + 0.5) * dy, rad, 0, Math.PI * 2)
+    ctx.fillStyle = k === fr.done - 1 && !ci ? '#B4442C' : ci && !inside ? '#B9BBC0' : 'hsl(216,56%,56%)'
+    ctx.fill()
+  }
+  line(ctx, 780, 376, 1060, 376, '#16181D', 1)
+  const dec = Math.min(3, (String(S.step).split('.')[1] || '').length)
+  for (let v = Math.ceil(S.lo / S.step) * S.step; v <= S.hi + 1e-9; v += S.step) {
+    const t = Math.abs(v) < 1e-9 ? '0' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(dec)
+    line(ctx, sx(v), 376, sx(v), 381, '#16181D', 1)
+    text(ctx, t, sx(v), 395, { size: 11, fill: '#4A4D55', family: mono, anchor: 'middle' })
+  }
+  text(ctx, 'mean ÷ sd of 1-min PnL (not annualised)', 920, 414, { size: 11.5, fill: '#6B6E76', anchor: 'middle' })
+  const ox = sx(S.obs)
+  const otxt = 'observed ' + f3(S.obs)
+  const ow = otxt.length * 6.7
+  line(ctx, ox, 112, ox, 376, '#16181D', 1)
+  text(ctx, otxt, Math.max(HX0 + ow / 2, Math.min(HX1 - ow / 2, ox)), 106, {
+    size: 11,
+    fill: '#16181D',
+    family: mono,
+    anchor: 'middle',
+  })
+  if (ci) {
+    const ciT = '95% CI [' + f3(S.ciLo) + ', ' + f3(S.ciHi) + ']'
+    const cw = ciT.length * 7
+    const x1 = sx(S.ciLo)
+    const x2 = sx(S.ciHi)
+    ctx.globalAlpha = Math.min(1, (fr.ci! + 1) / 10)
+    line(ctx, x1, 88, x1, 376, '#B4442C', 1.25, [4, 3])
+    line(ctx, x2, 88, x2, 376, '#B4442C', 1.25, [4, 3])
+    line(ctx, x1, 88, x2, 88, '#B4442C', 1.25)
+    text(ctx, ciT, Math.max(HX0 + cw / 2, Math.min(HX1 - cw / 2, (x1 + x2) / 2)), 80, {
+      size: 11.5,
+      fill: '#B4442C',
+      family: mono,
+      anchor: 'middle',
+    })
+    ctx.globalAlpha = 1
+  }
+
+  // legend
+  line(ctx, 40, 430, 1060, 430, '#E3E2DC', 1)
+  const lg = { size: 12, fill: '#3D4048' }
+  ctx.fillStyle = 'hsl(216,56%,56%)'
+  ctx.fillRect(40, 441, 8, 10)
+  text(ctx, 'gain minute', 54, 450, lg)
+  ctx.fillStyle = '#8E9098'
+  ctx.fillRect(136, 441, 8, 10)
+  text(ctx, 'loss minute', 150, 450, lg)
+  ctx.fillStyle = 'hsl(12,58%,93%)'
+  ctx.fillRect(228, 441, 14, 10)
+  ctx.strokeStyle = '#B4442C'
+  ctx.lineWidth = 0.75
+  ctx.strokeRect(228, 441, 14, 10)
+  text(ctx, 'block being copied (geometric length, mean 10 min here)', 248, 450, lg)
+  line(ctx, 604, 440, 604, 452, '#16181D', 0.75, [2, 3])
+  text(ctx, 'day boundary', 612, 450, lg)
+  line(ctx, 708, 440, 708, 452, '#16181D', 1)
+  text(ctx, 'observed Sharpe', 716, 450, lg)
+  line(ctx, 828, 440, 828, 452, '#B4442C', 1.25, [4, 3])
+  text(ctx, '2.5th / 97.5th percentile', 836, 450, lg)
+  text(
+    ctx,
+    'Illustrative data; the real analysis uses 10,000 resamples and paired indices for ΔSharpe. Days are shortened to 60 synthetic minutes here.',
+    40,
+    473,
+    { size: 12, fill: '#4A4D55' },
+  )
+}
+
+export default function BootstrapAnimation() {
+  const S = sim()
+  const [st, setSt] = useState(() =>
+    prefersReducedMotion() ? { f: S.ciStart + 20, playing: false } : { f: 0, playing: true },
+  )
+  const root = useRef<HTMLDivElement>(null)
+  const inView = useInView(root)
+  const onTick = useCallback((n: number) => setSt((p) => ({ ...p, f: (p.f + n) % S.frames.length })), [S])
+  useTicker(st.playing && inView, 80, onTick)
+  const { canvasRef } = useCanvasFigure({ width: W, height: H, running: false, draw: (ctx) => drawBoot(ctx, S, st.f) })
+  const fr = S.frames[st.f]
+  const phaseText =
+    fr.ci !== undefined
+      ? '95% interval = 2.5th to 97.5th percentile of the resampled Sharpe ratios.'
+      : fr.slow
+        ? 'Slow motion: one block at a time.'
+        : 'Fast forward: one full resample per step.'
+  const paused = !st.playing
+  return (
+    <div className="fig-boot" ref={root}>
+      <div className="fig-scroll" tabIndex={0} role="region" aria-label="Figure 8 animation, scrolls horizontally">
+        <canvas
+          ref={canvasRef}
+          className="fig-canvas"
+          style={{ aspectRatio: `${W} / ${H}` }}
+          role="img"
+          aria-label="Animated illustration of the stationary block bootstrap on illustrative data. Top: a synthetic, autocorrelated 1-minute PnL series over four test days separated by day boundaries. Random blocks of geometric length, never crossing a day boundary, are highlighted and copied in order into a resample strip below. Each finished resample adds one dot to a histogram of resampled Sharpe ratios on the right; after 200 resamples the 2.5th and 97.5th percentiles are marked as a 95 percent confidence interval."
+        />
+      </div>
+      <div className="fig-controls boot-controls">
+        <div className="btn-row">
+          <button
+            type="button"
+            className={paused ? 'btn btn-solid' : 'btn btn-ghost'}
+            onClick={() => setSt((p) => ({ ...p, playing: !p.playing }))}
+          >
+            {paused ? 'Play' : 'Pause'}
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => setSt({ f: 0, playing: true })}>
+            Restart
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => setSt((p) => ({ ...p, f: S.ciStart + 10 }))}>
+            Skip to interval
+          </button>
+        </div>
+        <span className="fig-note" aria-live="polite">
+          {phaseText}
+        </span>
+      </div>
+    </div>
+  )
+}

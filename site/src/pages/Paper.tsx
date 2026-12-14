@@ -1,0 +1,751 @@
+import { lazy, useEffect, useState } from 'react'
+import { Figure, LazyFigure } from '../components/Figure'
+import { Nav, type TocItem } from '../components/Nav'
+import { Equation, Margin, NotebookEntry, Pending, SideNote, Table } from '../components/Prose'
+import { KNOWN } from '../data/known'
+import { DATASET_SCHEMA_VERSION, type Dataset } from '../data/types'
+import Surface3D from '../figures/Surface3D'
+
+// "Direction A: working paper" (D1Paper.dc.html), ported to React.
+// Figure 1 is above the fold and bundled; figures 2-8 are code-split and
+// mounted only when the reader approaches them.
+
+const QueueTowers3D = lazy(() => import('../figures/QueueTowers3D'))
+const QuoteExplorer = lazy(() => import('../figures/QuoteExplorer'))
+const BoostingAnimation = lazy(() => import('../figures/BoostingAnimation'))
+const ImbalanceSurface3D = lazy(() => import('../figures/ImbalanceSurface3D'))
+const WalkForward = lazy(() => import('../figures/WalkForward'))
+const BootstrapAnimation = lazy(() => import('../figures/BootstrapAnimation'))
+const DataCity3D = lazy(() => import('../figures/DataCity3D'))
+
+const REPO = 'https://github.com/aarav-bhatnagar/MarketMakingSimulator'
+
+const TOC: TocItem[] = [
+  { n: '1', title: 'The problem', body: 'Inventory risk, adverse selection, and why AS cannot see direction.' },
+  { n: '2', title: 'Data', body: '24 days of tick-level Binance BTC and ETH order books; 2.66B events, reconnects and caveats.' },
+  { n: '3', title: 'The matching engine', body: 'Price-time FIFO queues rebuilt from L2, O(1) cancel, pooled orders, latency.' },
+  { n: '4', title: 'The quote', body: 'The Avellaneda–Stoikov reservation price and spread, and the one term the forecast adds.' },
+  { n: '5', title: 'Learning the signal', body: 'Imbalance, OFI and trade-flow features; LightGBM, tree by tree.' },
+  { n: '6', title: 'Evaluation', body: 'Walk-forward splits, equal tuning budgets, paired stationary block bootstrap.' },
+  { n: '7', title: 'Results', body: 'Pending until milestone M8: Sharpe with intervals, ablations, where the edge disappears.' },
+  { n: '8', title: 'Try it yourself', body: 'The same engine compiled to WebAssembly, with your parameters.' },
+]
+
+const PLANNED = [
+  { n: 'R1', t: 'Out-of-sample net Sharpe, AS against AS + LightGBM, per symbol, with paired 95% intervals on ΔSharpe' },
+  { n: 'R2', t: 'Cumulative net PnL and inventory across every test day' },
+  { n: 'R3', t: 'Adverse selection: mid move after our fills, with and without the forecast' },
+  { n: 'R4', t: 'Ablations: latency, fee scenarios, cancel-position model, feature groups' },
+  { n: 'R5', t: 'The partial-dependence surface of the trained model, replacing Figure 6' },
+  { n: 'R6', t: 'Engine benchmarks: book reconstruction throughput and add-order latency percentiles against v0' },
+]
+
+const LOG = [
+  {
+    d: '2026-12-14',
+    t: 'L2 book validated; first throughput numbers',
+    b: `${KNOWN.l2Validation.mismatches} mismatches against a std::map reference book at every one of ${KNOWN.l2Validation.batchEnds} batch ends over all ${KNOWN.l2Validation.days} days. Replay runs at ${KNOWN.l2Throughput.text} ${KNOWN.l2Throughput.unit} (I/O excluded), ${KNOWN.vsReference.text} the reference; ${KNOWN.l2Throughput.note}.`,
+  },
+  {
+    d: '2026-12-14',
+    t: 'All 24 symbol-days converted',
+    b: '2.66B events across BTCUSDT and ETHUSDT. Feed reconnects found on several days (up to 7 snapshot blocks); the book is rebuilt at each.',
+  },
+  { d: '2026-12-14', t: 'Data source chosen: Tardis free samples', b: 'Full-resolution L2 data at no cost; the trade-off is non-contiguous monthly days.' },
+  {
+    d: '2026-12-14',
+    t: 'GPU training ruled out, for now',
+    b: 'The LightGBM 4.7 Windows wheel has no GPU learner. CPU trains 2M rows × 30 features × 200 rounds in 8.8 s.',
+  },
+  {
+    d: '2026-12-14',
+    t: 'Queues as real FIFOs',
+    b: 'Replaced a statistical queue counter with an L3 matching engine: our quotes now wait behind reconstructed exchange orders.',
+  },
+  { d: '2026-12-14', t: 'One feature implementation', b: 'Features live only in C++, so training and backtest can never disagree.' },
+]
+
+function useDataset(): Dataset | null | 'error' {
+  const [ds, setDs] = useState<Dataset | null | 'error'>(null)
+  useEffect(() => {
+    let live = true
+    fetch(`${import.meta.env.BASE_URL}data/dataset.json`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((j: Dataset) => {
+        if (j.schema_version !== DATASET_SCHEMA_VERSION) throw new Error('dataset.json schema mismatch')
+        if (live) setDs(j)
+      })
+      .catch(() => live && setDs('error'))
+    return () => {
+      live = false
+    }
+  }, [])
+  return ds
+}
+
+const ms = (us: number) => (us / 1000).toFixed(1)
+
+function DataFigure({ ds }: { ds: Dataset | null | 'error' }) {
+  if (ds === 'error')
+    return (
+      <div className="fig-placeholder" style={{ aspectRatio: '1100 / 600' }} role="alert">
+        <span>Could not load data/dataset.json.</span>
+      </div>
+    )
+  if (!ds)
+    return (
+      <div className="fig-placeholder" style={{ aspectRatio: '1100 / 600' }} role="img" aria-label="Figure 2 (loading)">
+        <span>Loading figure…</span>
+      </div>
+    )
+  return (
+    <LazyFigure ratio={1100 / 600} label="Figure 2">
+      <DataCity3D dataset={ds} />
+    </LazyFigure>
+  )
+}
+
+const pct = (x: number, d = 0) => (100 * x).toFixed(d) + '%'
+
+/** §2 prose numbers, computed from dataset.json (never typed in by hand). */
+function dataStats(data: Dataset | null) {
+  if (!data) return null
+  const share = data.days.map((d) => d.n_trades / d.n_events)
+  const del = (sym: string) => {
+    const ds = data.days.filter((d) => d.symbol === sym)
+    return ds.reduce((a, d) => a + d.n_level_deletes, 0) / ds.reduce((a, d) => a + d.n_book, 0)
+  }
+  const p50 = data.days.map((d) => d.feed_latency_p50_us)
+  const p99 = data.days.map((d) => d.feed_latency_p99_us)
+  return {
+    eventsB: (data.totals.n_events / 1e9).toFixed(2),
+    tradeLo: pct(Math.min(...share), 0),
+    tradeHi: pct(Math.max(...share), 0),
+    tradeAll: pct(data.totals.n_trades / data.totals.n_events, 1),
+    delAll: pct(data.totals.n_level_deletes / data.totals.n_book, 0),
+    delBtc: pct(del('BTCUSDT'), 0),
+    delEth: pct(del('ETHUSDT'), 0),
+    lat: `${ms(Math.min(...p50))}–${ms(Math.max(...p50))} ms per day and a p99 of ${ms(Math.min(...p99))}–${ms(Math.max(...p99))} ms`,
+  }
+}
+
+export default function Paper() {
+  const ds = useDataset()
+  const data = ds && ds !== 'error' ? ds : null
+  const st = dataStats(data)
+  const L = (v: string | undefined) => v ?? '…'
+  const symRow = (sym: string) => {
+    const days = data?.days.filter((d) => d.symbol === sym) ?? []
+    const first = days[0]
+    return {
+      tick: first ? String(first.tick_size) : '—',
+      lot: first ? String(first.lot_size) : '—',
+      n: days.length,
+      range: days.length ? `${days[0].date.slice(0, 7)} to ${days[days.length - 1].date.slice(0, 7)}` : '—',
+    }
+  }
+  const btc = symRow('BTCUSDT')
+  const eth = symRow('ETHUSDT')
+
+  return (
+    <div className="paper" id="top">
+      <a className="skip-link" href="#abstract">
+        Skip to the abstract
+      </a>
+      <Nav toc={TOC} />
+
+      <main>
+        <section className="wrap hero">
+          <div className="kicker-mono">WORKING PAPER · v0.3 · DECEMBER 2026</div>
+          <h1>Learning to quote: order-book signals for Avellaneda–Stoikov market making</h1>
+          <div className="byline">
+            <span>[YOUR NAME]</span>
+            <a href={`${REPO}/blob/main/docs/PROJECT.md`}>Design report</a>
+            <a href={`${REPO}/blob/main/docs/RESEARCH.md`}>Research note</a>
+            <a href={REPO}>Source code</a>
+          </div>
+        </section>
+
+        <section id="abstract" className="wrap row abstract" aria-labelledby="abstract-h">
+          <div className="col-main">
+            <h2 id="abstract-h" className="label-caps">
+              ABSTRACT
+            </h2>
+            <p className="m0">
+              The classic Avellaneda–Stoikov market maker assumes the mid-price is unpredictable, so it keeps quoting
+              into moves the order book could have anticipated. We ask whether a gradient-boosted forecast of the next
+              second, learned from order-book imbalance, order flow and trade flow, reduces that adverse selection
+              enough to raise risk-adjusted profit <em>after</em> latency, queue position and fees. To answer it
+              honestly we built an event-driven C++ simulator that replays real Binance BTC and ETH order books tick by
+              tick, places our quotes in reconstructed FIFO queues, and evaluates every strategy walk-forward, with each
+              test day traded exactly once.
+            </p>
+          </div>
+          <aside className="keyresults" aria-labelledby="kr-h">
+            <h2 id="kr-h" className="label-caps">
+              KEY RESULTS
+            </h2>
+            <dl>
+              <div>
+                <dt className="kr-val">
+                  <Pending until="M8">[X] → [Y]</Pending>
+                </dt>
+                <dd>
+                  Out-of-sample net Sharpe, AS → AS + LightGBM, 95% CI [lo, hi] <span className="tag-pending">pending M8</span>
+                </dd>
+              </div>
+              <div>
+                <dt className="kr-val">
+                  {KNOWN.l2Throughput.text} ev/s
+                </dt>
+                <dd>
+                  L2 book reconstruction over 2.66B real BTC and ETH updates, I/O excluded; {KNOWN.vsReference.text} the{' '}
+                  <span className="mono-inline">std::map</span> reference.{' '}
+                  <span className="tag-prelim">{KNOWN.l2Throughput.note}</span>
+                </dd>
+              </div>
+              <div>
+                <dt className="kr-val">
+                  <Pending until="M3">[b] ns</Pending>
+                </dt>
+                <dd>
+                  p99 add-order latency, price-time matching engine <span className="tag-pending">pending M3</span>
+                </dd>
+              </div>
+            </dl>
+            <p className="kr-foot">
+              Bracketed values are pending: filled only from logged runs. Preliminary values cite the M2 log in
+              docs/PROJECT.md §10 and are re-measured at M9.
+            </p>
+          </aside>
+        </section>
+
+        <Figure
+          n={1}
+          pad={[8, 48]}
+          caption={
+            <>
+              Depth of the limit order book as a surface: price across, time receding, resting size as height. Bids in
+              blue, asks in vermilion, and the spread is the valley between them. Every result figure on this site will
+              be drawn from the simulator's own replay; explanatory figures are marked illustrative. This render is
+              illustrative until the data milestones land.
+            </>
+          }
+        >
+          <Surface3D />
+        </Figure>
+
+        <section id="contents" className="band" aria-labelledby="contents-h">
+          <div className="wrap band-inner">
+            <h2 id="contents-h" className="h2-plain">
+              Contents
+            </h2>
+            <ol className="toc">
+              {TOC.map((c) => (
+                <li key={c.n}>
+                  <a href={'#s' + c.n}>
+                    <span className="toc-n">{c.n}</span>
+                    <span>
+                      <span className="toc-title">{c.title}</span>
+                      <span className="toc-body">{c.body}</span>
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </section>
+
+        {/* §1 */}
+        <section id="s1" className="wrap row sec" aria-labelledby="s1-h">
+          <article className="col-main">
+            <div className="kicker-mono">§1</div>
+            <h2 id="s1-h">Why market makers get picked off</h2>
+            <p>
+              A market maker earns the spread by standing ready on both sides of the book. Its two enemies are
+              inventory, a position that drifts against it, and adverse selection: being filled precisely{' '}
+              <em>because</em> someone better informed knows the price is about to move.
+            </p>
+            <p>
+              Avellaneda and Stoikov solved the first problem elegantly. They quote around a reservation price that
+              leans away from the side that would grow the position, with a spread set by risk aversion and how quickly
+              fills thin out away from the mid.
+            </p>
+            <Equation
+              label="r equals s minus q gamma sigma squared tau; r prime equals r plus alpha s-hat s"
+              lines={[
+                'r = s − q γ σ² τ',
+                <>
+                  r′ = r <span className="accent">+ α ŝ s</span>
+                </>,
+              ]}
+            />
+            <p className="m0">
+              Their model has no view on direction, which leaves the second problem open. Our hypothesis is that a
+              short-horizon forecast ŝ, added as one extra term, moves the quote that is about to be run over out of the
+              way. Setting α = 0 recovers the original model exactly, so the comparison between the two is clean.
+            </p>
+          </article>
+          <Margin>
+            <SideNote title="Note 1.">
+              Avellaneda, M. &amp; Stoikov, S. (2008). High-frequency trading in a limit order book.{' '}
+              <i>Quantitative Finance</i> 8(3).
+            </SideNote>
+            <SideNote title="Note 2.">
+              Order-book imbalance predicts the next tick: Gould &amp; Bonart (2016); Cont, Kukanov &amp; Stoikov (2014).
+            </SideNote>
+            <SideNote title="What would falsify this?" tone="risk">
+              A 95% interval on ΔSharpe that includes zero. We report the result either way.
+            </SideNote>
+          </Margin>
+        </section>
+
+        <section className="wrap sec-tail" aria-label="Table 1">
+          <Table
+            n={1}
+            title="What the simulator models, and how"
+            columns={[
+              { label: 'Effect', width: '22%' },
+              { label: 'Model in this work', width: '44%' },
+              { label: 'Why it matters', width: '34%' },
+            ]}
+          >
+            <tr>
+              <th scope="row">Queue position</th>
+              <td>Exchange liquidity rebuilt as L3 phantom orders; our quotes wait in FIFO behind them</td>
+              <td>Touch-fill backtests overstate good fills</td>
+            </tr>
+            <tr>
+              <th scope="row">Latency</th>
+              <td>Orders and cancels arrive after a 5 ms ± jitter delay; feed latency from real timestamps</td>
+              <td>Stale quotes are what get picked off</td>
+            </tr>
+            <tr>
+              <th scope="row">Fees</th>
+              <td>Binance USDT-M maker 2.0 bp, taker 5.0 bp; zero and rebate scenarios</td>
+              <td>Comparable to the entire one-tick spread</td>
+            </tr>
+            <tr>
+              <th scope="row">Inventory</th>
+              <td>Hard limit, AS skew, end-of-day position charged an exit cost</td>
+              <td>Prevents profits from hidden directional bets</td>
+            </tr>
+            <tr>
+              <th scope="row">Evaluation</th>
+              <td>Walk-forward; each test day traded once; paired stationary-bootstrap CIs</td>
+              <td>Stops tuning on the answer</td>
+            </tr>
+          </Table>
+        </section>
+
+        {/* §2 */}
+        <section id="s2" className="ruled" aria-labelledby="s2-h">
+          <div className="wrap row sec-head">
+            <article className="col-main">
+              <div className="kicker-mono">§2</div>
+              <h2 id="s2-h">Data</h2>
+              <p>
+                The study uses the free full-resolution samples published by Tardis.dev for Binance USDT-M perpetual
+                futures: BTCUSDT and ETHUSDT on the first day of each month from December 2024 to November 2025, 24
+                symbol-days in all. Each day is every incremental order-book update and every trade, timestamped both by
+                the exchange and on receipt.
+              </p>
+              <p>
+                A converter turns the vendor CSVs into a compact binary event stream and writes a statistics file
+                alongside each day. Across the 24 days that stream holds {L(st?.eventsB)} billion events. Trades are a
+                small minority, {L(st?.tradeLo)}–{L(st?.tradeHi)} of events per day ({L(st?.tradeAll)} overall); the rest
+                are book updates, of which about {L(st?.delAll)} delete a price level outright ({L(st?.delBtc)} for BTC,{' '}
+                {L(st?.delEth)} for ETH).
+              </p>
+              <p className="m0">
+                The days are not contiguous, and that shapes everything downstream. A model can only learn from earlier
+                months and is tested on a later one, so regime change between months is part of what we measure rather
+                than something to smooth over.
+              </p>
+            </article>
+            <Margin>
+              <SideNote title="Note 3.">
+                Feed latency, exchange to receipt, has a median of about {L(st?.lat)}. The simulator replays it rather
+                than assuming it away.
+              </SideNote>
+              <SideNote title="What could go wrong." tone="risk">
+                Feed reconnects. Some days restart from a fresh snapshot several times (BTC 2025-05-01 has 6 snapshot
+                blocks, 2025-10-01 has 7). The book is rebuilt at each one, and no feature window may straddle the gap.
+              </SideNote>
+            </Margin>
+          </div>
+          <Figure
+            n={2}
+            pad={[36, 24]}
+            caption={
+              <>
+                Dataset size for each symbol-day, from the converter's statistics files: events per day (book updates
+                and trades) for BTCUSDT and ETHUSDT on the 1st of each month, Dec 2024 to Nov 2025, 2.66B events in
+                total. The dark cap on each bar is the trade count on the same scale, about 3% of events.
+              </>
+            }
+          >
+            <DataFigure ds={ds} />
+          </Figure>
+          <div className="wrap sec-tail">
+            <Table
+              n={2}
+              title="Instruments and sample"
+              columns={[
+                { label: 'Symbol', width: '22%' },
+                { label: 'Tick size', width: '18%' },
+                { label: 'Lot size', width: '18%' },
+                { label: 'Days', width: '42%' },
+              ]}
+            >
+              <tr>
+                <th scope="row">BTCUSDT perpetual</th>
+                <td className="mono">{btc.tick}</td>
+                <td className="mono">{btc.lot}</td>
+                <td>
+                  {btc.n || '—'}, the 1st of each month, {btc.range}
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">ETHUSDT perpetual</th>
+                <td className="mono">{eth.tick}</td>
+                <td className="mono">{eth.lot}</td>
+                <td>{eth.n || '—'}, the same dates</td>
+              </tr>
+            </Table>
+          </div>
+        </section>
+
+        {/* §3 */}
+        <section id="s3" className="ruled" aria-labelledby="s3-h">
+          <div className="wrap row sec-head">
+            <article className="col-main">
+              <div className="kicker-mono">§3</div>
+              <h2 id="s3-h">The matching engine</h2>
+              <p>
+                A backtest that fills a quote whenever the price touches it is optimistic: in a real book the quote waits
+                behind everyone who arrived first at that price. We therefore simulate the queue itself. The engine
+                enforces price-time priority, and exchange liquidity from the L2 feed is rebuilt as phantom L3 orders
+                that sit in FIFO queues alongside our own.
+              </p>
+              <p>
+                Our order joins the <em>back</em> of its queue. Trades consume each queue from the front. When the feed
+                shows that size has left a level without a trade, the engine removes phantom orders according to a
+                cancel-position model, uniform over the queue by default, so a quote moves forward both through fills
+                ahead of it and through cancellations. Orders and cancels from the strategy reach the engine after a 5 ms
+                delay with jitter.
+              </p>
+              <p className="m0">
+                The data structures follow from the workload: a dense price ladder indexed by tick, intrusive FIFO lists
+                at each level, a map from order ID to pool index for O(1) cancels, and a pre-allocated order pool, so
+                that an operation performs no allocations. A deliberately simple reference built on{' '}
+                <span className="mono-inline">std::map</span> and <span className="mono-inline">std::list</span> serves
+                as the baseline (v0) against which the engine is checked and timed.
+              </p>
+            </article>
+            <Margin>
+              <SideNote title="Note 4.">
+                Queue-position modelling from L2 data follows the approach discussed by Moallemi &amp; Yuan, and by the
+                hftbacktest project's queue models.
+              </SideNote>
+              <SideNote title="Checked so far.">
+                The L2 book that feeds the engine matches a <span className="mono-inline">std::map</span> reference
+                book at every one of {KNOWN.l2Validation.batchEnds} batch ends across all {KNOWN.l2Validation.days}{' '}
+                days: {KNOWN.l2Validation.mismatches} mismatches.
+              </SideNote>
+              <SideNote title="What could go wrong." tone="risk">
+                The cancel-position model is an assumption. If cancels come mostly from the back of the queue, uniform
+                removal moves us forward too fast and overstates fills, so the results will be re-run under front- and
+                back-weighted variants.
+              </SideNote>
+            </Margin>
+          </div>
+          <Figure
+            n={3}
+            caption={
+              <>
+                Illustrative simulation of price-time priority. Each block is a resting order. Our order (outlined)
+                joins the back of the best-bid queue and moves forward as trades consume the queue from the front and
+                orders ahead are cancelled, until it is filled.
+              </>
+            }
+          >
+            <LazyFigure ratio={1100 / 620} label="Figure 3">
+              <QueueTowers3D />
+            </LazyFigure>
+          </Figure>
+        </section>
+
+        {/* §4 */}
+        <section id="s4" className="ruled" aria-labelledby="s4-h">
+          <div className="wrap row sec-head">
+            <article className="col-main">
+              <div className="kicker-mono">§4</div>
+              <h2 id="s4-h">The quote</h2>
+              <p>
+                Both strategies share one quoting rule. The Avellaneda–Stoikov reservation price leans away from
+                inventory: holding a long position <span className="mono-inline">q &gt; 0</span> pulls r below the mid,
+                so the ask becomes more attractive and the bid less so. The total spread grows with risk aversion,
+                volatility and the time remaining, plus a term set by how quickly fill intensity decays away from the
+                mid.
+              </p>
+              <Equation
+                label="delta equals gamma sigma squared tau plus two over gamma times the log of one plus gamma over k; bid and ask equal r prime minus and plus delta over two"
+                lines={['δ = γ σ² τ + (2 / γ) ln(1 + γ / k)', 'bid, ask = r′ ∓ δ / 2']}
+              />
+              <p className="m0">
+                The learned variant changes exactly one thing: it shifts the reservation price by α ŝ s, where ŝ is the
+                forecast next-second log-return of the mid. A positive forecast lifts both quotes, so the ask that a
+                rising market would have taken is moved out of the way. The spread is unchanged, which isolates the
+                effect of the forecast from any change in how much the strategy charges for liquidity.
+              </p>
+            </article>
+            <Margin>
+              <SideNote title="Note 5.">
+                Quotes are rounded onto the tick grid (0.1 for BTC, 0.01 for ETH) after the shift, so a forecast smaller
+                than half a tick can leave the quotes where they were.
+              </SideNote>
+              <SideNote title="What could go wrong." tone="risk">
+                Moving a quote sends it to the back of a new queue. A forecast that makes the quote flicker can cost more
+                in lost queue position than it saves in adverse selection.
+              </SideNote>
+            </Margin>
+          </div>
+          <Figure
+            n={4}
+            caption={
+              <>
+                Interactive explainer: the inventory skew moves the Avellaneda–Stoikov reservation price r, and the
+                LightGBM forecast shifts it to r′ = r + αŝs. Bid and ask are then placed δ/2 either side on the tick
+                grid. The contract, parameters and depth bars are illustrative, not replayed data.
+              </>
+            }
+          >
+            <LazyFigure ratio={1100 / 600} label="Figure 4">
+              <QuoteExplorer />
+            </LazyFigure>
+          </Figure>
+        </section>
+
+        {/* §5 */}
+        <section id="s5" className="ruled" aria-labelledby="s5-h">
+          <div className="wrap row sec-head">
+            <article className="col-main">
+              <div className="kicker-mono">§5</div>
+              <h2 id="s5-h">Learning the signal</h2>
+              <p>
+                The forecast target is the mid-price log-return over the next second. The features describe the state of
+                the book and the flow into it: order-book imbalance over the top 1, 3, 5 and 10 levels, the gap between
+                microprice and mid, order-flow imbalance in the sense of Cont, Kukanov and Stoikov over 100 ms, 1 s and 5
+                s, trade-flow imbalance over 1 s, 5 s and 30 s, the spread, realised volatility, recent returns and time
+                of day.
+              </p>
+              <Equation
+                label="OBI n equals the sum of bid sizes minus the sum of ask sizes over the top n levels, divided by their total"
+                lines={[
+                  <>
+                    OBI<sub>n</sub> = (Σ bid<sub>n</sub> − Σ ask<sub>n</sub>) / (Σ bid<sub>n</sub> + Σ ask<sub>n</sub>)
+                  </>,
+                ]}
+              />
+              <p>
+                The model is LightGBM, a gradient-boosted ensemble of shallow trees. Each new tree is fitted to the
+                errors the ensemble still makes, which suits a target where most of the signal lives in a few nonlinear
+                thresholds and interactions. The number of trees is chosen on held-out data, because training error keeps
+                falling long after the forecast has stopped improving.
+              </p>
+              <p className="m0">
+                Every feature is computed by the same C++ code during training and during the backtest. There is no
+                second implementation that could drift out of step with the first.
+              </p>
+            </article>
+            <Margin>
+              <SideNote title="Note 6.">
+                Ke, G. et al. (2017). LightGBM: A highly efficient gradient boosting decision tree. <i>NeurIPS</i>. We use
+                version 4.7 on CPU: 2M rows × 30 features × 200 rounds trains in 8.8 s.
+              </SideNote>
+              <SideNote title="What could go wrong." tone="risk">
+                Lookahead. A rolling window that includes the event being labelled leaks the answer. Features are
+                therefore computed strictly from events received before the decision time, using receipt timestamps
+                rather than exchange ones.
+              </SideNote>
+            </Margin>
+          </div>
+          <Figure
+            n={5}
+            pad={[36, 24]}
+            caption={
+              <>
+                Illustrative: gradient boosting on 120 synthetic points (next-second return against top-of-book
+                imbalance). Each depth-2 tree fits the current residuals. Held-out error is lowest at about 25 trees and
+                then rises while training error keeps falling. The boosting is computed live in the browser and is not a
+                project result.
+              </>
+            }
+          >
+            <LazyFigure ratio={1100 / 560} label="Figure 5">
+              <BoostingAnimation />
+            </LazyFigure>
+          </Figure>
+          <Figure
+            n={6}
+            pad={[24, 64]}
+            caption={
+              <>
+                Illustrative partial-dependence surface showing the shape we expect: predicted next-second mid move
+                against order-book imbalance (OBI<sub>1</sub>) and spread. It is a hypothesis, not model output. The real
+                surface comes from the trained LightGBM model at milestone M7.
+              </>
+            }
+          >
+            <LazyFigure ratio={1100 / 620} label="Figure 6">
+              <ImbalanceSurface3D />
+            </LazyFigure>
+          </Figure>
+        </section>
+
+        {/* §6 */}
+        <section id="s6" className="ruled" aria-labelledby="s6-h">
+          <div className="wrap row sec-head">
+            <article className="col-main">
+              <div className="kicker-mono">§6</div>
+              <h2 id="s6-h">Evaluation</h2>
+              <p>
+                The evaluation is walk-forward over days. For test day d<sub>i</sub>, the model trains on days d
+                <sub>1</sub> to d<sub>i−2</sub>, hyperparameters and α are tuned on d<sub>i−1</sub>, and d<sub>i</sub>{' '}
+                is traded exactly once with the settings frozen. The Avellaneda–Stoikov baseline gets the same tuning
+                budget on the same validation day, so any difference comes from the forecast and not from extra search.
+              </p>
+              <p>
+                Performance is the Sharpe ratio of one-minute net PnL, after fees and the exit cost of any end-of-day
+                position, annualised by √525,600. One-minute PnL is autocorrelated, so a naive standard error would be
+                too narrow. We use the stationary block bootstrap of Politis and Romano, with 10,000 resamples and the
+                block length chosen by the Politis–White rule. Blocks never cross a day boundary.
+              </p>
+              <p className="m0">
+                The two strategies trade the same minutes, so they are resampled in pairs, with the same blocks for both.
+                The quantity of interest is the interval on ΔSharpe, and the paired design keeps market-wide noise from
+                widening it.
+              </p>
+            </article>
+            <Margin>
+              <SideNote title="Note 7.">
+                Politis, D. &amp; Romano, J. (1994). The stationary bootstrap. <i>JASA</i> 89(428). Politis, D. &amp;
+                White, H. (2004). Automatic block-length selection for the dependent bootstrap.{' '}
+                <i>Econometric Reviews</i> 23(1).
+              </SideNote>
+              <SideNote title="What could go wrong." tone="risk">
+                Twelve test days per symbol is a small sample. A wide interval is a legitimate outcome, and it will be
+                reported as one rather than tuned away.
+              </SideNote>
+            </Margin>
+          </div>
+          <Figure
+            n={7}
+            pad={[36, 24]}
+            caption={
+              <>
+                Walk-forward protocol, run separately for each symbol. Each fold trains on all days up to two before the
+                test day, tunes on the day before it (giving the AS baseline the same search), and trades the test day
+                exactly once with frozen settings. This is a schematic of data roles and shows no results.
+              </>
+            }
+          >
+            <LazyFigure ratio={1100 / 520} label="Figure 7">
+              <WalkForward />
+            </LazyFigure>
+          </Figure>
+          <Figure
+            n={8}
+            pad={[24, 64]}
+            caption={
+              <>
+                Illustrative: a stationary block bootstrap on 240 synthetic, autocorrelated one-minute PnL values. Blocks
+                of random geometric length never cross a day boundary, and 200 resamples build the Sharpe distribution
+                and its 95% percentile interval. The real analysis uses 10,000 paired resamples on the actual test days.
+              </>
+            }
+          >
+            <LazyFigure ratio={1100 / 560} label="Figure 8">
+              <BootstrapAnimation />
+            </LazyFigure>
+          </Figure>
+        </section>
+
+        {/* §7 */}
+        <section id="s7" className="band" aria-labelledby="s7-h">
+          <div className="wrap row band-sec">
+            <article className="col-main">
+              <div className="kicker-mono">§7</div>
+              <h2 id="s7-h">
+                Results <span className="tag-pending-h">PENDING</span>
+              </h2>
+              <p>
+                No results are reported yet. They arrive at milestone M8, once every test day has been traded once under
+                the protocol above. Until then the key-results box at the top of this paper stays empty, by design.
+              </p>
+              <p className="m0">Planned figures, each with its interval:</p>
+            </article>
+            <ol className="planned">
+              {PLANNED.map((p) => (
+                <li key={p.n}>
+                  <span className="planned-n">{p.n}</span>
+                  <span>{p.t}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </section>
+
+        {/* §8 */}
+        <section id="s8" aria-labelledby="s8-h">
+          <div className="wrap row band-sec">
+            <article className="col-main">
+              <div className="kicker-mono">§8</div>
+              <h2 id="s8-h">Try it</h2>
+              <p>
+                The same C++ engine, compiled to WebAssembly, will run in this page. You will be able to pick a slice of
+                a real day, set the model parameters, and watch the two strategies quote, queue and fill side by side,
+                with inventory and PnL updating as the replay runs.
+              </p>
+              <p className="m0">
+                It is not a separate toy model. The demo counts as done only when it reproduces the native simulator's
+                results on the same slice.
+              </p>
+            </article>
+            <Margin>
+              <SideNote title="Status.">
+                Planned. The engine runs natively; the WebAssembly build and its parity check come after the results.
+              </SideNote>
+            </Margin>
+          </div>
+        </section>
+
+        <section id="notebook" className="ruled" aria-labelledby="nb-h">
+          <div className="wrap notebook">
+            <h2 id="nb-h" className="h2-plain">
+              Lab notebook
+            </h2>
+            <p className="nb-intro">Dated entries from the build, including the dead ends.</p>
+            <ol className="nb-list">
+              {LOG.map((e) => (
+                <NotebookEntry key={e.t} date={e.d} title={e.t}>
+                  {e.b}
+                </NotebookEntry>
+              ))}
+            </ol>
+          </div>
+        </section>
+      </main>
+
+      <footer className="site-footer">
+        <div className="wrap">
+          Dataset figures read <span className="mono-inline">data/dataset.json</span> (schema v{DATASET_SCHEMA_VERSION}
+          {data ? `, ${data.totals.symbol_days} symbol-days, ${data.totals.n_events.toLocaleString('en-US')} events` : ''}
+          ), generated from the converter's statistics files. Figures marked illustrative use synthetic data computed in
+          the browser. No strategy results are shown until a logged run exists. <a href={REPO}>Source code</a>.
+        </div>
+      </footer>
+    </div>
+  )
+}

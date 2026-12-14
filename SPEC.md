@@ -353,7 +353,7 @@ site/   .claude/agents/   .vscode/tasks.json
 
 Commit and push to `origin/main` at the completion of each milestone. The front-end track (F1) runs in parallel with the engine milestones.
 
-- [ ] **F1 Site v1 (parallel track, starts now).** Build the static site from the approved mockup (canvas: https://claude.ai/artifact/VnYQLsDf38Hid7FCuvsVY8): landing, Replay theater (canvas renderer), Results, Methodology. It uses the typed data contract with mock data labelled "illustrative", synthetic replay clips, and a GitHub Pages workflow with a live URL. *Accept:*
+- [x] **F1 Site v1 (parallel track, starts now).** Build the static site from the approved mockup (canvas: https://claude.ai/artifact/VnYQLsDf38Hid7FCuvsVY8): landing, Replay theater (canvas renderer), Results, Methodology. It uses the typed data contract with mock data labelled "illustrative", synthetic replay clips, and a GitHub Pages workflow with a live URL. *Accept:*
   - the public URL loads;
   - Lighthouse performance ≥ 90 on desktop;
   - the replay runs at 60 fps;

@@ -287,7 +287,8 @@ Known from the design, and to be expanded with evidence:
 | Repo initialised | 2026-12-14 | `26cd70d` | README only |
 | M0 Scaffold | 2026-12-14 | `c83ea82` | Spec, agents, build tooling, venv, site placeholder; this doc added afterwards |
 | M2 L2 book + bench | 2026-12-14 | `3b79b1f` | 0 mismatches on 24 days; ~94M ev/s preliminary; 16× over std::map |
-| M1 Data | 2026-12-14 | (this commit) | 24 days, 2.66B events; 44 tests; independent row-by-row spot check |
+| M1 Data | 2026-12-14 | `2fb7ea6` | 24 days, 2.66B events; 44 tests; independent row-by-row spot check |
+| F1 Site v1 | 2026-12-14 | (this commit) | Working-paper site, 8 interactive figures (6 canvas 3D/animated), real dataset figures, Pages deploy; results still placeholders |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:

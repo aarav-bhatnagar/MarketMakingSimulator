@@ -1,0 +1,400 @@
+import { useRef, useState } from 'react'
+import { FONT, line, text, useCanvasFigure } from '../lib/canvas'
+import { prefersReducedMotion } from '../lib/motion'
+
+// Port of ImbalanceSurface3D.dc.html: an ILLUSTRATIVE partial-dependence
+// surface (hypothesis, not model output) of the predicted next-second mid move
+// against OBI_1 and spread, with contours, a zero contour, a moving section
+// and an inset. Canvas; rotation and section sweep use continuous time
+// (t = ms / 90); the surface morph eases over 20 ticks as in the mockup.
+
+const W = 1100
+const H = 520
+const TICK_MS = 90
+const NX = 33
+const NY = 24
+const CX = 428
+const CY = 258
+const RR = 262
+const E = 0.38
+const HH = 96
+const FL = -1.0
+const LEVELS = [-0.8, -0.6, -0.4, -0.2, 0.2, 0.4, 0.6, 0.8]
+
+interface GP {
+  X: number
+  Y: number
+  d: number
+  z: number
+  X0: number
+  Y0: number
+}
+const grid: GP[] = Array.from({ length: (NX + 1) * (NY + 1) }, () => ({ X: 0, Y: 0, d: 0, z: 0, X0: 0, Y0: 0 }))
+const cellOrder = new Int32Array(NX * NY)
+const cellDepth = new Float64Array(NX * NY)
+
+function drawSurface(ctx: CanvasRenderingContext2D, t: number, mRaw: number) {
+  const m = mRaw * mRaw * (3 - 2 * mRaw)
+  const a = -0.62 + 0.26 * Math.sin(t * 0.012)
+  const ca = Math.cos(a)
+  const sa = Math.sin(a)
+  const f = (x: number, s: number) => {
+    const A = 0.5 * Math.tanh(2.2 * x)
+    const B =
+      Math.tanh(2.2 * x) * Math.exp(-(s - 1) / 3) +
+      0.07 * Math.sin(3.2 * x) * Math.cos(1.4 * (s - 1)) * Math.exp(-(s - 1) / 5)
+    return (1 - m) * A + m * B
+  }
+  const sOf = (Y: number) => 1 + (Y + 1) * 3.5
+  const yOf = (s: number) => -1 + (2 * (s - 1)) / 7
+  const projX = (X: number, Y: number) => CX + (X * ca - Y * sa) * RR
+  const projY = (X: number, Y: number, z: number) => CY + (X * sa + Y * ca) * RR * E - z * HH
+  const seg = (x1: number, y1: number, x2: number, y2: number) => {
+    ctx.moveTo(x1, y1)
+    ctx.lineTo(x2, y2)
+  }
+  const seg3 = (X1: number, Y1: number, z1: number, X2: number, Y2: number, z2: number) =>
+    seg(projX(X1, Y1), projY(X1, Y1, z1), projX(X2, Y2), projY(X2, Y2, z2))
+
+  ctx.fillStyle = '#FDFDFB'
+  ctx.fillRect(0, 0, W, H)
+
+  for (let iy = 0; iy <= NY; iy++) {
+    for (let ix = 0; ix <= NX; ix++) {
+      const X = -1 + (2 * ix) / NX
+      const Y = -1 + (2 * iy) / NY
+      const z = f(X, sOf(Y))
+      const p = grid[iy * (NX + 1) + ix]
+      p.X = projX(X, Y)
+      p.Y = projY(X, Y, z)
+      p.d = X * sa + Y * ca
+      p.z = z
+      p.X0 = p.X
+      p.Y0 = projY(X, Y, 0)
+    }
+  }
+
+  const sliceS = 4.5 - 3.5 * Math.cos(t * 0.021)
+  const sliceY = yOf(sliceS)
+  const sliceRow = Math.min(NY - 1, Math.max(0, Math.floor(((sliceY + 1) / 2) * NY)))
+
+  // frame
+  ctx.beginPath()
+  for (const v of [-0.5, 0, 0.5]) seg3(v, -1, FL, v, 1, FL)
+  for (const sv of [2, 4, 6]) seg3(-1, yOf(sv), FL, 1, yOf(sv), FL)
+  for (const v of [-0.5, 0.5, 1]) seg3(-1, -1, v, 1, -1, v)
+  for (const v of [0, 1]) seg3(v, -1, FL, v, -1, 1)
+  seg3(-1, -1, FL, 1, -1, FL)
+  ctx.strokeStyle = '#E3E2DC'
+  ctx.lineWidth = 0.75
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.moveTo(projX(-1, -1), projY(-1, -1, FL))
+  ctx.lineTo(projX(1, -1), projY(1, -1, FL))
+  ctx.lineTo(projX(1, 1), projY(1, 1, FL))
+  ctx.lineTo(projX(-1, 1), projY(-1, 1, FL))
+  ctx.closePath()
+  ctx.strokeStyle = '#C9C7BF'
+  ctx.lineWidth = 1
+  ctx.stroke()
+
+  const zbX = projX(-1, -1)
+  const zbY = projY(-1, -1, FL)
+  const ztY = projY(-1, -1, 1)
+  line(ctx, zbX, ztY, zbX, zbY, '#6B6E76', 0.75)
+  const sgn = (v: number) => (v === 0 ? '0' : (v > 0 ? '+' : '−') + (Math.abs(v) === 1 ? '1' : '.5'))
+  for (const v of [1, 0.5, 0, -0.5]) {
+    const qy = projY(-1, -1, v)
+    line(ctx, zbX - 5, qy, zbX, qy, '#6B6E76', 0.75)
+    text(ctx, sgn(v), zbX - 9, qy + 4, { size: 12, fill: '#4A4D55', family: FONT.mono, anchor: 'end' })
+  }
+
+  // cells, back to front
+  for (let iy = 0; iy < NY; iy++)
+    for (let ix = 0; ix < NX; ix++) {
+      const c = iy * NX + ix
+      const i1 = iy * (NX + 1) + ix
+      const i4 = i1 + NX + 1
+      cellDepth[c] = (grid[i1].d + grid[i1 + 1].d + grid[i4 + 1].d + grid[i4].d) / 4
+      cellOrder[c] = c
+    }
+  cellOrder.sort((u, v) => cellDepth[u] - cellDepth[v])
+
+  const Lx = -0.45
+  const Ly = 0.55
+  const Lz = 0.7
+  const Ln = Math.hypot(Lx, Ly, Lz)
+  const dxw = 2 / NX
+  const dyw = 2 / NY
+  const zs = HH / RR
+  const c4: GP[] = [grid[0], grid[0], grid[0], grid[0]]
+  const contour = (lv: number) => {
+    let first = true
+    let px = 0
+    let py = 0
+    for (let e = 0; e < 4; e++) {
+      const A = c4[e]
+      const B = c4[(e + 1) % 4]
+      if ((A.z - lv) * (B.z - lv) < 0) {
+        const u = (lv - A.z) / (B.z - A.z)
+        const x = A.X + (B.X - A.X) * u
+        const y = A.Y + (B.Y - A.Y) * u
+        if (first) {
+          px = x
+          py = y
+          first = false
+        } else {
+          seg(px, py, x, y)
+          first = true
+        }
+      }
+    }
+  }
+  const has = (lv: number) => {
+    for (let e = 0; e < 4; e++) if ((c4[e].z - lv) * (c4[(e + 1) % 4].z - lv) < 0) return true
+    return false
+  }
+
+  for (let n = 0; n < cellOrder.length; n++) {
+    const c = cellOrder[n]
+    const iy = (c / NX) | 0
+    const ix = c - iy * NX
+    const i1 = iy * (NX + 1) + ix
+    const i4 = i1 + NX + 1
+    const p1 = grid[i1]
+    const p2 = grid[i1 + 1]
+    const p3 = grid[i4 + 1]
+    const p4 = grid[i4]
+    c4[0] = p1
+    c4[1] = p2
+    c4[2] = p3
+    c4[3] = p4
+    const z = (p1.z + p2.z + p3.z + p4.z) / 4
+    const gx = ((p2.z + p3.z - (p1.z + p4.z)) / 2 / dxw) * zs
+    const gy = ((p3.z + p4.z - (p1.z + p2.z)) / 2 / dyw) * zs
+    const nn = Math.hypot(gx, gy, 1)
+    const sh = ((-gx * Lx - gy * Ly + Lz) / nn / Ln - 0.75) * 22
+    const az = Math.abs(z)
+    const k = Math.min(1, az / 0.85)
+    let fill: string
+    if (az < 0.015) fill = `hsl(48,9%,${Math.max(80, Math.min(95, 91 + sh * 0.3)).toFixed(1)}%)`
+    else if (z > 0) fill = `hsl(216,56%,${Math.max(24, Math.min(95, 91 - k * 52 + sh)).toFixed(1)}%)`
+    else fill = `hsl(12,58%,${Math.max(26, Math.min(95, 91 - k * 48 + sh)).toFixed(1)}%)`
+
+    ctx.beginPath()
+    ctx.moveTo(p1.X, p1.Y)
+    ctx.lineTo(p2.X, p2.Y)
+    ctx.lineTo(p3.X, p3.Y)
+    ctx.lineTo(p4.X, p4.Y)
+    ctx.closePath()
+    ctx.fillStyle = fill
+    ctx.fill()
+    ctx.strokeStyle = fill
+    ctx.lineWidth = 0.6
+    ctx.lineJoin = 'round'
+    ctx.stroke()
+
+    if (z < -0.004) {
+      // zero plane drawn translucently above the part of the surface below it
+      ctx.beginPath()
+      ctx.moveTo(p1.X0, p1.Y0)
+      ctx.lineTo(p2.X0, p2.Y0)
+      ctx.lineTo(p3.X0, p3.Y0)
+      ctx.lineTo(p4.X0, p4.Y0)
+      ctx.closePath()
+      ctx.globalAlpha = 0.42
+      ctx.fillStyle = '#FDFDFB'
+      ctx.fill()
+      ctx.globalAlpha = 1
+      ctx.beginPath()
+      let any = false
+      if (ix % 4 === 0) {
+        seg(p1.X0, p1.Y0, p4.X0, p4.Y0)
+        any = true
+      }
+      if (iy % 4 === 0) {
+        seg(p1.X0, p1.Y0, p2.X0, p2.Y0)
+        any = true
+      }
+      if (ix === NX - 1) {
+        seg(p2.X0, p2.Y0, p3.X0, p3.Y0)
+        any = true
+      }
+      if (iy === NY - 1) {
+        seg(p4.X0, p4.Y0, p3.X0, p3.Y0)
+        any = true
+      }
+      if (any) {
+        ctx.strokeStyle = '#9A9CA3'
+        ctx.lineWidth = 0.5
+        ctx.stroke()
+      }
+    }
+
+    let anyC = false
+    for (const lv of LEVELS) if (has(lv)) anyC = true
+    if (anyC) {
+      ctx.beginPath()
+      for (const lv of LEVELS) contour(lv)
+      ctx.strokeStyle = z > 0 ? 'hsl(216,56%,30%)' : 'hsl(12,58%,32%)'
+      ctx.globalAlpha = 0.85
+      ctx.lineWidth = 0.7
+      ctx.stroke()
+      ctx.globalAlpha = 1
+    }
+    if (has(0)) {
+      ctx.beginPath()
+      contour(0)
+      ctx.strokeStyle = '#16181D'
+      ctx.lineWidth = 1
+      ctx.setLineDash([3, 2.5])
+      ctx.stroke()
+      ctx.setLineDash([])
+    }
+    if (iy === sliceRow) {
+      const xa = -1 + (2 * ix) / NX
+      const xb = -1 + (2 * (ix + 1)) / NX
+      ctx.beginPath()
+      seg3(xa, sliceY, f(xa, sliceS), xb, sliceY, f(xb, sliceS))
+      ctx.strokeStyle = '#16181D'
+      ctx.lineWidth = 1.6
+      ctx.lineCap = 'round'
+      ctx.stroke()
+      ctx.lineCap = 'butt'
+    }
+  }
+
+  // floor ticks
+  for (const v of [-1, -0.5, 0, 0.5, 1]) {
+    line(ctx, projX(v, 1), projY(v, 1, FL), projX(v, 1.05), projY(v, 1.05, FL), '#6B6E76', 0.75)
+    text(ctx, sgn(v), projX(v, 1.16), projY(v, 1.16, FL) + 5, { size: 12, fill: '#4A4D55', family: FONT.mono, anchor: 'middle' })
+  }
+  for (const sv of [1, 2, 4, 6, 8]) {
+    const Y = yOf(sv)
+    line(ctx, projX(-1, Y), projY(-1, Y, FL), projX(-1.05, Y), projY(-1.05, Y, FL), '#6B6E76', 0.75)
+    text(ctx, String(sv), projX(-1.11, Y), projY(-1.11, Y, FL) + 5, { size: 12, fill: '#4A4D55', family: FONT.mono, anchor: 'middle' })
+  }
+  const lab = { size: 13, fill: '#16181D', family: FONT.mono }
+  text(ctx, 'OBI₁', projX(0.25, 1.3), projY(0.25, 1.3, FL) + 5, { ...lab, anchor: 'middle' })
+  text(ctx, 'SPREAD (TICKS)', projX(-1.16, yOf(5)) - 4, projY(-1.16, yOf(5), FL) + 22, { ...lab, anchor: 'end' })
+  text(ctx, 'PREDICTED Δmid', zbX - 40, ztY - 30, lab)
+  text(ctx, 'normalised units', zbX - 40, ztY - 15, { size: 11, fill: '#6B6E76', family: FONT.mono })
+
+  // inset: section at the current spread
+  const small = { size: 12, fill: '#4A4D55' }
+  text(ctx, 'SECTION AT SPREAD = ' + sliceS.toFixed(1) + ' TICKS', 852, 34, { size: 12, fill: '#6B6E76', ls: 0.06 })
+  line(ctx, 852, 46, 1076, 46, '#E3E2DC', 1)
+  line(ctx, 852, 166, 1076, 166, '#E3E2DC', 1)
+  line(ctx, 852, 106, 1076, 106, '#C9C7BF', 0.75, [2, 3])
+  line(ctx, 964, 50, 964, 162, '#E3E2DC', 0.75)
+  const IX0 = 856
+  const IX1 = 1072
+  const IYm = 106
+  const IH = 54
+  const curve = (sv: number, col: string, w: number, dash: number[] | null) => {
+    ctx.beginPath()
+    for (let i = 0; i <= 48; i++) {
+      const x = -1 + (2 * i) / 48
+      const X = IX0 + ((IX1 - IX0) * i) / 48
+      const Y = IYm - f(x, sv) * IH
+      if (i) ctx.lineTo(X, Y)
+      else ctx.moveTo(X, Y)
+    }
+    ctx.strokeStyle = col
+    ctx.lineWidth = w
+    ctx.setLineDash(dash ?? [])
+    ctx.stroke()
+    ctx.setLineDash([])
+  }
+  curve(1, '#6B6E76', 0.75, [4, 3])
+  curve(8, '#6B6E76', 0.75, [1, 3])
+  curve(sliceS, '#16181D', 1.6, null)
+  const dotObi = Math.sin(t * 0.05)
+  const dz = f(dotObi, sliceS)
+  ctx.beginPath()
+  ctx.arc(IX0 + ((IX1 - IX0) * (dotObi + 1)) / 2, IYm - dz * IH, 3.5, 0, Math.PI * 2)
+  ctx.fillStyle = dz >= 0 ? '#1F4E99' : '#B4442C'
+  ctx.fill()
+  text(ctx, '−1', 852, 184, { ...small, family: FONT.mono })
+  text(ctx, 'OBI₁', 964, 184, { ...small, family: FONT.mono, anchor: 'middle' })
+  text(ctx, '+1', 1076, 184, { ...small, family: FONT.mono, anchor: 'end' })
+  line(ctx, 852, 206, 874, 206, '#6B6E76', 0.75, [4, 3])
+  text(ctx, 'spread 1 tick', 880, 210, small)
+  line(ctx, 970, 206, 992, 206, '#6B6E76', 0.75, [1, 3])
+  text(ctx, '8 ticks', 998, 210, small)
+
+  // key
+  text(ctx, 'KEY', 852, 262, { size: 12, fill: '#6B6E76', ls: 0.06 })
+  line(ctx, 852, 272, 1076, 272, '#E3E2DC', 1)
+  const keys = ['hsl(12,58%,44%)', 'hsl(12,58%,76%)', 'hsl(48,9%,91%)', 'hsl(216,56%,76%)', 'hsl(216,56%,40%)']
+  keys.forEach((k, i) => {
+    ctx.fillStyle = k
+    ctx.fillRect(852 + 22 * i, 286, 22, 12)
+  })
+  text(ctx, 'fall', 852, 316, small)
+  text(ctx, 'rise', 962, 316, { ...small, anchor: 'end' })
+  line(ctx, 852, 338, 874, 338, '#16181D', 1, [3, 2.5])
+  text(ctx, 'zero contour', 882, 342, small)
+  line(ctx, 852, 362, 874, 362, '#16181D', 1.6)
+  text(ctx, 'moving section (inset above)', 882, 366, small)
+  line(ctx, 852, 386, 874, 386, '#9A9CA3', 0.75)
+  text(ctx, 'zero plane, where it lies above', 882, 390, small)
+  text(ctx, 'the surface', 882, 406, small)
+}
+
+export default function ImbalanceSurface3D() {
+  const [target, setTarget] = useState<0 | 1>(1)
+  const [still] = useState(() => prefersReducedMotion())
+  const morph = useRef({ m: 1, last: 0 })
+  const { canvasRef } = useCanvasFigure({
+    width: W,
+    height: H,
+    running: !still,
+    draw: (ctx, ms) => {
+      const st = morph.current
+      if (still) st.m = target
+      else {
+        const dt = Math.max(0, ms - st.last)
+        const step = dt / TICK_MS / 20
+        st.m = st.m < target ? Math.min(target, st.m + step) : Math.max(target, st.m - step)
+      }
+      st.last = ms
+      drawSurface(ctx, ms / TICK_MS, st.m)
+    },
+  })
+  const on = target === 0
+  const aria =
+    'Illustrative partial-dependence surface, not model output: predicted next-second mid-price move as a function of order-book imbalance OBI one (minus one to plus one) and spread in ticks (one to eight). Predicted rises are blue and above the zero plane, predicted falls are vermilion and below it. ' +
+    (on
+      ? 'Imbalance-only view: the same S-shaped effect of imbalance at every spread.'
+      : 'With interaction: the effect of imbalance is strong at a one-tick spread and fades as the spread widens.') +
+    ' An inset plots the cross-section at the current spread.'
+  return (
+    <div className="fig-imb">
+      <div className="fig-head">
+        <div>
+          <div className="fig-kicker">Partial dependence (expected shape) · next-second mid move</div>
+          <div className="fig-imb-title">Hypothesis: imbalance should matter most when the spread is tight</div>
+        </div>
+        <div role="group" aria-label="Surface shown" className="seg-group">
+          <button type="button" className="btn btn-seg" aria-pressed={on} onClick={() => setTarget(0)}>
+            Imbalance only
+          </button>
+          <button type="button" className="btn btn-seg" aria-pressed={!on} onClick={() => setTarget(1)}>
+            With interaction
+          </button>
+        </div>
+      </div>
+      <div className="fig-scroll" tabIndex={0} role="region" aria-label="Figure 6 surface, scrolls horizontally">
+        <canvas ref={canvasRef} className="fig-canvas" style={{ aspectRatio: `${W} / ${H}` }} role="img" aria-label={aria} />
+      </div>
+      <div className="fig-foot">
+        <div>
+          Illustrative partial-dependence surface showing the shape we expect; the real one is computed from the trained
+          LightGBM model at milestone M7 and may not look like this.
+        </div>
+        <div className="mono small">Illustrative · not model output</div>
+      </div>
+    </div>
+  )
+}
