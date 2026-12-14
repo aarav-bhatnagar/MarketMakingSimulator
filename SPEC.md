@@ -43,7 +43,7 @@ Design rules:
   - `https://datasets.tardis.dev/v1/binance-futures/trades/YYYY/MM/01/{SYMBOL}.csv.gz`
 - `HEAD` returns 404; use `GET`.
 - **Symbols:** `BTCUSDT` and `ETHUSDT` (Binance USDT-M perpetuals).
-- **Days:** 12 months, 2024-12-01 → 2025-11-01, for 24 symbol-days. This can be extended backwards if more test days are needed.
+- **Days:** 12 months, 2024-12-01 → 2025-11-01, for 24 symbol-days. The day list is **frozen** (no extending it until the CI looks better; see §7.1). Only 1st-of-month days are available, some of them weekends: this is a sample-selection caveat.
 
 Verified raw schemas (2025-11-01, BTCUSDT). Timestamps are **microseconds** since the Unix epoch.
 
@@ -194,28 +194,36 @@ The **randomized differential test** runs millions of random operations on both 
   - Headline numbers are measured only on an idle machine on AC power.
 - Per-op latency uses `__rdtsc` around each operation. The TSC frequency is calibrated against `steady_clock`, and the empty-timer overhead is measured and subtracted. Results are reported in ns as p50, p99 and p99.9.
 - Every optimisation is logged in `docs/PROJECT.md` §10 with before/after throughput and p99, for example "pooled nodes: p99 add X → Y ns".
-- **Undefined-behaviour checks:** `.uild.bat asan` builds and runs the test suite with `/fsanitize=address`.
+- **Undefined-behaviour checks:** `.\build.bat asan` builds and runs the test suite with `/fsanitize=address`.
 
 ## 5. Execution model and assumptions
 
 Everything is configurable. These are the defaults:
 
-- **Order lifecycle.** The strategy decides at local time `t`. A new order or cancel reaches the exchange at `t + entry_latency` (default 5 ms ± jitter). Until then the old order remains live and can be filled.
+- **Order lifecycle and the two clocks (audit A1-B1).** The strategy observes market events and decides on **local** time. Our orders interact with the market on **exchange** time.
+  - A new order or cancel decided at local `t` gets `arrive_exch_ts = t + entry_latency` (default 5 ms, jitter that never reorders our own messages; the latency sweep reaches ≥ 50 ms).
+  - A market event `e` can fill our order only if `e.exch_ts ≥ order.arrive_exch_ts`. A cancel takes effect for `e` only if `e.exch_ts ≥ cancel.arrive_exch_ts`; until then the old order can still be filled.
+  - Fill reports reach the strategy at the filling event's `local_ts`.
+  - Tests: a trade with `exch_ts < arrive_exch_ts` never fills us, even if its `local_ts` is later; a trade with `exch_ts < cancel.arrive_exch_ts` still fills an order we have "cancelled".
+- **Post-only orders (A1-S3).** Quotes are post-only (Binance GTX). An order that would cross the touch at `arrive_exch_ts` is rejected and counted; it never gets maker treatment.
 - **Queue position by L3 reconstruction** (`l3_synth` + `matching_engine`). The matching engine holds two kinds of order at each level: *phantom* orders that represent exchange liquidity, and our own orders, all in one FIFO.
   - An **L2 level update** sets the exchange size at `p` to `X`. If the phantom volume at `p` is `V`:
-    - when `X > V`, a phantom order of `X − V` is added at the back of the queue (behind us);
-    - when `X < V`, `V − X` is cancelled from phantom orders according to the **cancel-position model**. The default is `uniform` (volume-weighted random, seeded), which equals pro-rata in expectation. The sensitivity options are `back` (optimistic for us) and `front` (pessimistic).
-    - A snapshot rebuilds all phantom levels, and our orders keep their relative positions.
+    - when `X > V`, the increase `X − V` is phantom volume. Depth diffs are batched (the window is measured from the data), so if our order arrived inside the update's window `(E_prev, E]`, a time-weighted fraction `(a − E_prev)/(E − E_prev)` of the increase goes **ahead** of us and the rest behind (A1-B3). The `pessimistic` option puts all of it ahead. The share of fills that depend on this split is reported;
+    - when `X < V`, `V − X` is cancelled from phantom orders according to the **cancel-position model**. The default is `uniform` (volume-weighted random, seeded), which equals pro-rata in expectation. The sensitivity options are `front` (cancels come from the front of the queue: optimistic for us) and `back` (cancels come from behind us: pessimistic). (Labels corrected by audit A1-S1.) Test: 10 lots ahead, us, 10 behind; a decrease of 5 leaves 5 ahead under `front` and 10 ahead under `back`.
+    - A snapshot rebuilds all phantom levels. **Reconnect gaps (A1-S4):** a gap runs from the last non-snapshot book row before a mid-day snapshot to the end of that snapshot block. In a gap all our orders are cancelled, no fills happen and no features are sampled. After the snapshot our orders would rejoin at the **back** of the level. Gap time per day and the scoring minutes lost are reported.
   - A **trade print** at `p` with aggressor side `a` is replayed as a marketable order of the printed quantity against side `¬a`. It consumes FIFO through phantom orders and ours, so **we fill only after the volume ahead of us has traded**. A trade at a price *through* our level fills us before it reaches the worse price.
   - **Reconciliation.** Trades reduce `V` directly, so the next L2 update for that level does not double-count the trade.
-  - **Stream-ordering risk.** A depth update can reach us before the trade that caused it. This case is detected and counted. The handling (default: treat the decrease as a cancel; the alternative is to defer it by ≤ `reconcile_window_us`) is an M4 audit item with a dedicated test.
+  - **Trade/depth reconciliation on exchange time (A1-B2).** A depth update with event time `E` already includes trades with `exch_ts ≤ E`. The sim keeps `last_depth_exch_ts[side][px]`. A trade with `trade.exch_ts ≤ last_depth_exch_ts` at its level is "already reflected": the preceding decrease that covered it is re-attributed from a (uniform) cancel to front-of-queue consumption, so the trade volume is never counted twice and never moves us forward. Within an equal-`local_ts` group, trades are processed before book rows for matching. Test: a depth decrease followed by a trade with `trade.exch_ts ≤ depth.exch_ts` gives the same fill quantity as the trade-first ordering.
+  - **Crossing without a print (A1-S2).** If the exchange's opposite best reaches our resting price with no trade print, we are filled as maker for `min(our qty, crossing level qty)` at our price. The share of fills from this rule is reported.
+  - **Random numbers (A1-S10).** Separate RNG streams per purpose. Cancel draws are keyed on `hash(seed, day, side, px, event_index)` so both arms see the same draw for the same market event; jitter is keyed on our order sequence number. Own uniform mapping (no `std::` distributions, which are implementation-defined). ΔSharpe is reported over ≥ 5 sim seeds.
+  - **Order size (A1-N4).** Order quantity is a fixed notional, capped at 5% of the median touch quantity; the actual ratio is reported.
 - **Partial fills** come out of the FIFO matching naturally.
 - **Visibility.** Features and the strategy see only the **exchange** L2 book (phantom volume), never our own orders. Our resting orders take part in matching, but they do not move the replayed exchange book. That means there is no market impact beyond queue displacement, which is a documented limitation and reasonable for small size.
 - **Fees.** Default Binance USDT-M base tier: maker +2.0 bps, taker +5.0 bps. Sensitivity runs use maker 0 and −0.5 bps. Market making only uses passive orders; the strategy takes liquidity only on an optional inventory-flatten rule, which pays the taker fee.
 - **Inventory risk.**
   - There is a hard limit `|q| ≤ q_max`: the quote that would increase exposure is withdrawn.
   - AS skew comes through the reservation price.
-  - Inventory left at end of day is marked to mid and charged a configurable taker-fee exit cost.
+  - **End of day (A1-S9).** Inventory left at the end of the day pays the taker fee **plus** the cost of walking the replayed book for `|q|`. That cost is booked inside the last 1-min return of the day, so it enters the Sharpe series. Scoring starts flat at warm-up end (t0 + 30 min). Sharpe is also reported with inventory marked at the liquidation side.
 
 ## 6. Strategies
 
@@ -226,7 +234,7 @@ Everything is configurable. These are the defaults:
 - total spread `δ = γ·σ²·τ + (2/γ)·ln(1 + γ/k)`
 - quotes `r ± δ/2`, rounded to ticks and never crossing the touch
 - `σ` is an EWMA of mid returns (half-life configurable).
-- `k` is calibrated per day from the warm-up period's fill intensity `λ(δ) = A·e^{−kδ}`. It is fitted on that day's **first 30 min only**, and that period is excluded from scoring.
+- `k` is calibrated per day from the warm-up period's **market trade prints' distance to mid**, `λ(δ) = A·e^{−kδ}` (not from our own fills, so no trading is needed in the warm-up). It is fitted on that day's **first 30 min only**, and that period is excluded from scoring.
 - **Requoting** happens when the target price moves ≥ `requote_ticks` or after `max_quote_age_ms`.
 
 **AS + ML:**
@@ -263,16 +271,30 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
   - The test day `d_i` is **touched exactly once** with frozen parameters.
 - **Same treatment for the baseline:** AS-only gets the same validation-day grid search over its own parameters, so any improvement isn't just from extra tuning.
 - **Within a day:** the first 30 min are the warm-up for k-calibration and EWMA state and are not scored. Feature windows only look backwards, and this is unit-tested by perturbing future events and asserting that past features don't change.
+- **Sampling instant (A1-S5).** The feature row at grid time `T` is the state after every event with `local_ts ≤ T` and none with `local_ts > T`. The `.sig` `ts_us` is `T`. No samples are taken inside a snapshot block or a reconnect gap, and labels whose `(T, T+h]` intersects a gap are dropped. The perturbation test changes a book row **and** a trade at `T+1 µs` and at exactly `T`. `mmsim` never applies a signal before `ts_us + model_latency_us` (default 1 ms, measured, and swept).
+- **One model per fold (A1-S7).** The test-day model is exactly the model whose validation predictions tuned `α`; there is no refit. LightGBM hyperparameters are fixed **globally on the dev days** (§7.1); per fold, only early stopping and the `α/β/γ/requote` grid use `d_{i−1}`. AS gets the `(γ, requote)` grid; AS+ML gets the same grid crossed with `α` (and `β`), and nests AS at `α = 0`. Grid sizes for both arms are reported.
+- **Scalers (A1-N2).** The linear ablation fits its scaler and winsorisation on training days only. LightGBM determinism also sets `seed`, `bagging_seed`, `feature_fraction_seed` and `force_col_wise=true`.
+- **Overlapping labels (A1-N1).** With 100 ms sampling and h = 1 s / 5 s, labels overlap 10× / 50×, so per-fold IC standard errors use HAC or block methods.
+
+### 7.1 Dev days, pre-registration and the test ledger (A1-B4, A1-B5)
+
+- **Dev days.** Days `d_1 … d_4` of each symbol are never test days. All development (fill debugging, feature choice, `h`, grids, `q_max`, order size, σ half-life, τ, the k method, model latency) uses only those days.
+- **Pre-registration.** Before the first test-day run, `configs/prereg.json` is frozen and its hash is recorded in every run dir. It lists the day list, the primary configuration, the grids, the model latency, order size, `q_max`, the k method and the primary metric.
+- **Primary comparison.** Exactly one comparison carries the headline claim and its CI: h = 1 s, full features, LightGBM, no spread skew, base fees, 5 ms entry latency. Every ablation is secondary and reported with Holm-adjusted p-values or without significance language. The site's parameter explorer is labelled "test-day sensitivity, not used for selection".
+- **Test ledger.** `results/test_ledger.jsonl` gets a line every time a test day is simulated, including re-runs after bug fixes. The README reports the count.
 - `backtest-auditor` must review any change to features, labels, splits, fills or metrics.
 
 ## 8. Metrics and statistics
 
 - **PnL:** net of fees, mark-to-mid equity sampled every 1 minute of local time. Returns are 1-min equity changes in USDT, which is scale-free for Sharpe.
-- **Sharpe:** `mean / std · √525600` (365-day annualization) over the concatenated 1-min PnL changes of all test days.
+- **Sharpe:** `mean / std · √525600` (365-day annualization) over the concatenated 1-min PnL changes of all test days. A Lo (2002) autocorrelation-adjusted figure and the per-day Sharpe are reported next to it.
+- **Tuning objective (A1-B6).** Validation-day selection maximises **mean net PnL per minute subject to a minimum fill count**, not Sharpe, because a strategy with negative edge "improves" its Sharpe by trading less. Every arm reports a PnL decomposition: spread capture, adverse selection (1 s), fees, inventory PnL and the end-of-day exit cost. Two controls are always reported: a **flat** (no trading) arm and a **fill-matched** AS arm whose spread is widened until its fill count equals the ML arm's. The claim states plainly if X and Y are negative.
+- **Sample size (A1-S8).** Test days are `d_5 … d_12`: 8 per symbol, 16 symbol-days. BTC and ETH on the same date are not independent, so a pooled bootstrap resamples calendar days jointly for both symbols. Notional order size is fixed, so price level does not weight days (A1-N6).
 - **Also reported:** total net PnL, PnL per day, fill count, maker fill ratio, average spread captured, inventory stats (mean |q|, time at limit), max drawdown, and adverse selection (mid move 1 s after fill).
 - **Bootstrap:** a stationary block bootstrap (Politis–Romano 1994), 10,000 resamples, with mean block length from the Politis–White (2004) automatic selector. Blocks never span two days.
   - CI for each strategy's Sharpe (percentile and BCa).
-  - **Paired** CI for ΔSharpe, using the same resampled indices for both strategies.
+  - **Paired** CI for ΔSharpe, using the same resampled indices for both strategies. The primary ΔSharpe interval is a **studentized** block bootstrap (Ledoit & Wolf 2008) on the paired minute series, with the block length chosen by Politis–White on the ΔPnL series and then frozen.
+  - **Mandatory day-level check:** a Wilcoxon signed-rank test and a day-cluster bootstrap on the daily ΔPnL values. The BCa jackknife uses blocks or days, never single minutes.
 
 ## 9. Reproducibility
 
@@ -280,7 +302,7 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
   - the config JSON;
   - the git commit hash;
   - the engine version;
-  - the input file hashes (size + first/last 1 MB SHA-256);
+  - the input file hashes: a full-file hash of every `.evt`/`.sig`/feature file (computed once and stored in the sidecar), plus the converter's git hash (A1-S11);
   - the outputs.
 - README and site numbers are filled **only** from such a run directory, and the run ID is cited next to the number.
 - Seeds are fixed. Run `bench` on AC power with other heavy apps closed, and report the CPU model (AMD Ryzen AI 9 HX 370) and the compiler (MSVC 14.52 `/O2`).

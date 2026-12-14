@@ -202,6 +202,23 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 - Randomized equivalence against the reference book: 1M ops at a narrow window, and 500k ops at the default window.
 - `validate` on all 24 real days: 0 mismatches. I independently re-ran it on ETH 2025-06-01 (97M events): 0 mismatches.
 
+**Design audit A1 (backtest-auditor, 2026-12-14, before any execution or ML code).** A read-only reviewer was asked to find anything that would make the final Sharpe claim optimistic, leaky or statistically invalid. It found 6 blockers, 11 should-fix items and 7 notes. All were accepted and written into SPEC as binding rules, each tagged `A1-…`.
+
+| ID | Finding | Resolution (SPEC) |
+|---|---|---|
+| B1 | Our orders were matched against market events on local time, which hides the 3–14 ms feed delay and undercounts stale-quote pick-offs | Two clocks: decisions on local time, matching on exchange time (`arrive_exch_ts`) (§5) |
+| B2 | Book-before-trade tie order replays a trade against a book that already reflects it, double-counting volume and inflating fills | Reconcile trades and depth on exchange time; trades before book rows within a group (§5) |
+| B3 | Depth diffs are batched, so volume that arrived before us was always put behind us | Time-weighted split of increases, plus a pessimistic option (§5) |
+| B4 | Developing on full-day results contaminates test days; "add days if needed" is optional stopping | Dev days d1–d4, frozen pre-registration, test ledger (§7.1) |
+| B5 | 50+ ablation cells invite picking the best one | One pre-specified primary comparison; Holm-adjusted ablations (§7.1) |
+| B6 | With negative edge, trading less raises Sharpe without any signal value | Tune on mean PnL with a fill floor; flat and fill-matched control arms; PnL decomposition (§8) |
+| S1 | Cancel-position sensitivity labels were inverted | Swapped (`front` optimistic, `back` pessimistic) |
+| S2–S3 | Missed adverse fills when the book crosses our price without a print; marketable-on-arrival orders | Fill on crossing; post-only rejects (§5) |
+| S4–S5 | Reconnect gaps and the exact sampling instant were under-specified | Gap rules; `local_ts ≤ T` sampling with stronger perturbation tests (§5, §7) |
+| S6–S7 | No model-latency default; one validation day both picks hyperparameters and α | 1 ms default, swept; global hyperparameters on dev days, no refit (§7) |
+| S8 | √525600 assumes i.i.d. minutes; only 16 test symbol-days; BTC/ETH same-day dependence | Lo-adjusted Sharpe, studentized paired CI, day-level Wilcoxon, joint calendar-day resampling (§8) |
+| S9–S11 | EOD exit cost too light; arms used different random draws; input hashes too weak | Book-walk exit cost inside the Sharpe series; per-event keyed RNG; full-file hashes (§5, §9) |
+
 *Still pending:*
 - the unit-test inventory;
 - the equivalence test against a reference order book;
@@ -259,6 +276,8 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-14 | L2 window 2^21 ticks, far levels in a sorted flat vector | Narrow window + `std::map` fallback | Real diff streams update the full depth. A narrow window sent 6% of updates to the slow path; the wide window keeps it near 0, and a flat vector avoids node allocations. |
 | 2026-12-14 | Converter in pyarrow with a disk spill and one stable argsort | polars; all-in-RAM sort | The in-RAM version peaked at 13.7 GiB. The spill version peaks at 5.4 GiB for ~25% more time, and its output is byte-identical. |
 | 2026-12-14 | Crossed-book check in C++ `validate`, not the converter | Rebuild the book in Python | It needs a full book rebuild, which the C++ engine already does at ~100× the speed. |
+| 2026-12-14 | Adopt all audit A1 findings before writing the execution sim and ML code | Fix issues as they come up during M4–M8 | Fixing the design is cheap now. Fixing after test-day results exist would be tuning on the test set. |
+| 2026-12-14 | Validation tuning maximises mean net PnL with a fill floor, not Sharpe | Maximise Sharpe | With negative edge per fill, a strategy can raise its Sharpe just by trading less (audit A1-B6). |
 | 2026-12-14 | Sharpe on 1-min mark-to-mid PnL, 365-day annualization; walk-forward with one-shot test days; paired stationary-bootstrap CIs | Daily Sharpe; k-fold CV | 1-min sampling gives enough observations from about 20 test days. k-fold would leak future information in time series. |
 
 ## 14. Timeline
