@@ -47,7 +47,7 @@ ML-Enhanced Market Making Simulator. This is a C++20 event-driven L2 simulator f
 
 ## Workflow
 - Work milestone by milestone (SPEC §12). Tick the checkbox when a milestone's acceptance criteria are met.
-- **Documentation:** `README.md` is the front page (links, headline results, quickstart). `docs/PROJECT.md` is the design & evaluation report. At every milestone, update `docs/PROJECT.md`:
+- **Documentation:** `README.md` is the front page (links, headline results, quickstart). `docs/PROJECT.md` is the design & evaluation report, and `docs/RESEARCH.md` is the quant research note (keep it consistent when the features, model or hypothesis change). At every milestone, update `docs/PROJECT.md`:
   - fill in the relevant sections;
   - add a decision-log row for each non-trivial choice (alternatives + reasoning);
   - add test and audit findings, performance before/after numbers, and results with run IDs;

@@ -238,7 +238,7 @@ The schema is defined in `site/src/data/types.ts` and kept in sync with the expo
 ## 11. Repo layout
 
 ```
-SPEC.md CLAUDE.md PROMPT.md README.md docs/PROJECT.md build.bat requirements.txt pyproject.toml
+SPEC.md CLAUDE.md PROMPT.md README.md docs/PROJECT.md docs/RESEARCH.md build.bat requirements.txt pyproject.toml
 cpp/{include/mmsim,src,apps,tests}   external/{doctest,nlohmann}
 python/mmml/{data,...}  python/tests   configs/   data/ (gitignored)   results/
 site/   .claude/agents/   .vscode/tasks.json
@@ -276,7 +276,7 @@ Commit and push to `origin/main` at the completion of each milestone.
   - out-of-sample IC/R² is reported per fold;
   - each fold's test day is evaluated exactly once (asserted);
   - `backtest-auditor` review is passed.
-- [ ] **M7 Statistics + report.** `bootstrap.py` (tested against known cases, e.g. an i.i.d. normal Sharpe CI), `report.py`. *Accept:* the headline table with CIs and the ablations (h = 1 s / 5 s, OBI-only vs full features, spread-skew on/off, fee scenarios).
+- [ ] **M7 Statistics + report.** `bootstrap.py` (tested against known cases, e.g. an i.i.d. normal Sharpe CI), `report.py`. *Accept:* the headline table with CIs and the ablations (h = 1 s / 5 s, OBI-only vs full features, linear regression vs LightGBM, spread-skew on/off, fee scenarios, latency sweep).
 - [ ] **M8 Perf + README.** Profile and optimize the book and the event loop, then fill the README with the bench numbers and Sharpe results (with run IDs).
 - [ ] **M9 Site.** Exporter, Results, Replay theater, Parameter explorer, Methodology, Pages workflow. *Accept:* the public URL loads, the numbers match `results/summary`, and clips play smoothly at 60 fps.
 - [ ] **M10 (optional) WASM.** Emscripten build of the core and the in-browser sim page.

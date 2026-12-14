@@ -6,7 +6,7 @@
 
 ## Contents
 1. [Motivation & goals](#1-motivation--goals)
-2. [Background primer](#2-background-primer)
+2. [Background primer & research summary](#2-background-primer--research-summary)
 3. [Tools & environment](#3-tools--environment)
 4. [Architecture](#4-architecture)
 5. [Data](#5-data)
@@ -44,7 +44,13 @@ Answering that honestly needs two things:
 - The out-of-sample net Sharpe of AS + LightGBM vs AS-only is reported with block-bootstrap 95% CIs, including a paired CI on the difference. The result is reported whatever the sign turns out to be.
 - A public website lets anyone inspect the results and watch the strategy trade.
 
-## 2. Background primer
+## 2. Background primer & research summary
+
+> **The full research note is in [RESEARCH.md](RESEARCH.md).** It covers the weaknesses of current market-making strategies and backtests, the hypothesis, exactly where ML is applied, and how LightGBM works and is used. In summary:
+> - **The problem.** AS assumes the mid-price is unpredictable, so it quotes into predictable short-term moves and gets adversely selected. Typical backtests hide this with instant fills, zero latency and no fees.
+> - **The fix we test.** A LightGBM forecast ŝ of the next 1 s mid move, computed from order-book imbalance, OFI and trade flow, shifts the AS reservation price: `r' = r + α·ŝ·s`. Inventory control, spread width and execution stay model-based. ML is used in exactly one place.
+> - **How we judge it.** Out-of-sample IC and R² for the forecast; out-of-sample net Sharpe with a paired bootstrap CI for the economic value; ablations, including a linear-model baseline, to show why.
+
 
 **L2 order book.** The exchange publishes the total resting size at each price level, without individual orders. An *incremental* feed sends "level p on side s now has size x" (x = 0 removes the level), after an initial snapshot. Rebuilding the book means applying these updates in order.
 
@@ -180,6 +186,8 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-14 | Front end: static React site on GitHub Pages now (option A), in-browser WASM sim later (option C) | Local FastAPI live app; Streamlit | Public, free and robust first. WASM adds interactivity later without blocking the main deliverable. |
 | 2026-12-14 | LightGBM on CPU | GPU (RTX 5080) | The PyPI wheel has no GPU support, and CPU training is already fast (8.8 s for 2M×30×200 rounds). |
 | 2026-12-14 | Keep the engine core portable standard C++ | Use Windows-specific I/O (mmap) in the core | Needed for the WASM milestone. OS-specific fast paths go in `cpp/apps/` only. |
+| 2026-12-14 | Apply ML only to the mid-price forecast; keep inventory and spread control as AS closed form | End-to-end learned quoting policy (e.g. RL) | The martingale assumption is AS's main blind spot. A narrow ML role keeps risk control auditable, and α = 0 recovers the baseline exactly. |
+| 2026-12-14 | Add a linear-regression ablation on the same features | LightGBM only | Separates "imbalance is informative" from "nonlinear trees add value". |
 | 2026-12-14 | Sharpe on 1-min mark-to-mid PnL, 365-day annualization; walk-forward with one-shot test days; paired stationary-bootstrap CIs | Daily Sharpe; k-fold CV | 1-min sampling gives enough observations from about 20 test days. k-fold would leak future information in time series. |
 
 ## 14. Timeline

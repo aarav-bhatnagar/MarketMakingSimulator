@@ -21,6 +21,7 @@ Numbers are filled only from logged, reproducible runs. See [docs/PROJECT.md §1
 | Document | What it's for |
 |---|---|
 | [docs/PROJECT.md](docs/PROJECT.md) | **Start here.** Design process, decisions, tools, testing, evaluation and results |
+| [docs/RESEARCH.md](docs/RESEARCH.md) | Quant research: issues with current strategies, hypothesis, where ML is applied, how LightGBM works and is used |
 | [SPEC.md](SPEC.md) | Technical specification: data formats, execution model, strategy, validation protocol, milestones |
 | [CLAUDE.md](CLAUDE.md) | Conventions and rules for development, used by Claude Code |
 | [PROMPT.md](PROMPT.md) | Reusable prompt that drives an implementation session milestone by milestone |
