@@ -8,6 +8,7 @@ ML-Enhanced Market Making Simulator. This is a C++20 event-driven L2 simulator f
   - `.\build.bat release`: builds every `cpp/apps/*.cpp` into `bin/release/<name>.exe`, linked with all `cpp/src/*.cpp`.
   - `.\build.bat debug`: the same in debug, into `bin/debug/`.
   - `.\build.bat test`: builds the doctest suite (`cpp/tests/*.cpp`) into `bin/debug/tests.exe` and runs it.
+  - `.\build.bat asan`: the test suite with `/fsanitize=address` (added in M3).
   - `.\build.bat all`: release + test. `.\build.bat clean` removes the build outputs.
   - From PowerShell: `cmd /d /c ".\build.bat all"`.
 - **Flags:** `/std:c++20 /W4 /WX /permissive-`. Warnings are errors, and vendored headers are silenced with `/external:I`.
@@ -42,7 +43,7 @@ ML-Enhanced Market Making Simulator. This is a C++20 event-driven L2 simulator f
 | `data-engineer` | Tardis download and conversion, `.evt`/`.sig` formats, data validation |
 | `cpp-sim-engineer` | Engine modules, apps, MSVC build, tests, performance |
 | `quant-researcher` | Features design, LightGBM, walk-forward, bootstrap, reports |
-| `frontend-engineer` | `site/`, the export contract, canvas replay, Pages deploy, WASM (M10) |
+| `frontend-engineer` | `site/`, the export contract, canvas replay, Pages deploy, WASM (M11) |
 | `backtest-auditor` | Read-only review for leakage, lookahead, optimistic fills and statistics errors |
 
 ## Workflow

@@ -102,7 +102,7 @@ Key architectural decisions (details in §13):
 - **Features are computed only in C++.** Training (via `featdump`) and backtesting (inside `mmsim`) call the same code. This removes a whole class of train/serve skew bugs.
 - **LightGBM is not linked into C++.** Python writes predictions as a timestamped signal stream. The simulator releases each prediction only after a modelled inference latency. This keeps the C++ build dependency-free and makes the "no peeking" guarantee explicit and testable.
 - **A compact binary event format.** Parsing CSV at tens of millions of rows per day would dominate runtime. Converting once to fixed 32-byte records makes replay I/O-trivial, and keeps the throughput measurement about the engine itself.
-- **A portable engine core.** No OS-specific code goes into `cpp/src`, so the same engine can later compile to WebAssembly and run in the browser (milestone M10).
+- **A portable engine core.** No OS-specific code goes into `cpp/src`, so the same engine can later compile to WebAssembly and run in the browser (milestone M11).
 
 ## 5. Data
 
@@ -126,13 +126,19 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 **Dataset statistics** *(Pending (M1): events per file, book vs trade split, snapshot counts, tick and lot sizes verified from data.)*
 
 ## 6. Simulator design
-*Pending (M2–M3).* This section will cover:
-- the order-book data structure, with the alternatives benchmarked;
+*Pending (M2–M4).* This section will cover:
+- the L2 replay book's data structure, with the alternatives benchmarked;
+- the **L3 matching engine**:
+  - price-time priority;
+  - the add, cancel, modify, partial-fill and full-fill semantics;
+  - why a dense price ladder with intrusive FIFO lists, an order-ID → pool-index map for O(1) cancel, and a pre-allocated order pool were chosen over `std::map`/`std::list`, with their complexities;
+  - the edge-case and differential tests;
+- the L2 → L3 reconstruction that puts our quotes into real FIFO queues;
 - the event loop;
 - the latency, queue-aware fill, fee and inventory models, with their assumptions and how each is justified.
 
 ## 7. Strategy & ML
-*Pending (M4–M6).* This section will cover:
+*Pending (M5–M7).* This section will cover:
 - the AS implementation and calibration of σ and k;
 - the feature set and why each feature is there;
 - labels and horizon choice;
@@ -140,7 +146,7 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 - how the signal enters the quotes (reservation-price shift, spread skew).
 
 ## 8. Evaluation methodology
-*Pending (M6–M7).* This section will cover:
+*Pending (M7–M8).* This section will cover:
 - the walk-forward design;
 - the anti-leakage rules and how each is enforced;
 - the Sharpe definition;
@@ -155,12 +161,14 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 - a log of `backtest-auditor` findings and how each was resolved.
 
 ## 10. Performance engineering
-*Pending (M2, M8).* This section will cover:
-- the benchmark method;
-- a log of each optimisation with before and after events/s.
+*Pending (M2, M3, M9).* This section will cover:
+- the benchmark method: warm-up, median of 5 runs, and per-op `__rdtsc` latency with the timer overhead subtracted;
+- L2 replay throughput in events/s;
+- matching-engine throughput in orders/s and p50/p99/p99.9 latency per operation, from Google Benchmark and the latency harness;
+- an optimisation log in the form *change → before → after (throughput, p99)*, starting from the v0 `std::map` + `std::list` engine.
 
 ## 11. Results
-*Pending (M7–M8).* This section will hold:
+*Pending (M8–M9).* This section will hold:
 - the headline Sharpe table with 95% CIs and the paired ΔSharpe CI;
 - per-day PnL;
 - ablations (horizon, feature subsets, spread skew, fee and latency sensitivity).
@@ -170,7 +178,7 @@ Every number will cite its run ID.
 ## 12. Limitations & threats to validity
 Known from the design, and to be expanded with evidence:
 - **No self-impact.** Our orders are not inserted into the replayed book. This is reasonable only for small size.
-- **Queue position is inferred, not observed.** L2 data doesn't show individual orders, so cancels are assumed to be spread pro-rata through the queue.
+- **Queue position is reconstructed, not observed.** L2 data doesn't show individual orders. Exchange liquidity is rebuilt as synthetic L3 "phantom" orders, and where cancels come from in the queue is a modelling choice (uniform by default, with front and back as sensitivity runs).
 - **Non-contiguous sample days.** There are a limited number of test days, which means wide confidence intervals.
 - **One venue, two symbols, a single 12-month window.**
 
@@ -188,6 +196,9 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-14 | Keep the engine core portable standard C++ | Use Windows-specific I/O (mmap) in the core | Needed for the WASM milestone. OS-specific fast paths go in `cpp/apps/` only. |
 | 2026-12-14 | Apply ML only to the mid-price forecast; keep inventory and spread control as AS closed form | End-to-end learned quoting policy (e.g. RL) | The martingale assumption is AS's main blind spot. A narrow ML role keeps risk control auditable, and α = 0 recovers the baseline exactly. |
 | 2026-12-14 | Add a linear-regression ablation on the same features | LightGBM only | Separates "imbalance is informative" from "nonlinear trees add value". |
+| 2026-12-14 | Add an L3 price-time-priority matching engine, and run our quotes as real orders in it on top of L2→L3 reconstructed queues | Only track a statistical `queue_ahead` counter on the L2 book | Queue position becomes explicit FIFO instead of a formula. The engine is also a strong standalone component, with ops, edge cases, O(1) cancel and pools, benchmarked on realistic flow. |
+| 2026-12-14 | Matching engine: dense price ladder + intrusive FIFO lists + ID→pool-index hash map + pre-allocated pool; keep a `std::map`/`std::list` v0 | Use `std::map` levels only; per-order heap allocation | O(1) add, cancel and modify with no steady-state allocation and cache-friendly layouts. v0 serves as both the correctness oracle and the "before" benchmark. |
+| 2026-12-14 | Per-op latency harness (`__rdtsc`, overhead-subtracted) plus vendored Google Benchmark | Google Benchmark only | Google Benchmark reports mean time per iteration well, but the p99 latency per operation needs every operation timed individually. |
 | 2026-12-14 | Sharpe on 1-min mark-to-mid PnL, 365-day annualization; walk-forward with one-shot test days; paired stationary-bootstrap CIs | Daily Sharpe; k-fold CV | 1-min sampling gives enough observations from about 20 test days. k-fold would leak future information in time series. |
 
 ## 14. Timeline
@@ -199,7 +210,7 @@ Known from the design, and to be expanded with evidence:
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:
-- the WASM in-browser simulator (M10);
+- the WASM in-browser simulator (M11);
 - more venues and symbols;
 - contiguous multi-week data (live recorder or paid Tardis) to test regime robustness;
 - a reinforcement-learning quoter as a further comparison.

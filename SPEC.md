@@ -4,10 +4,11 @@
 
 ## 1. Goal and headline claims
 
-We are building toward two claims. Every bracketed number must come from a logged, reproducible run (see §9):
+We are building toward three claims. Every bracketed number must come from a logged, reproducible run (see §9):
 
 1. *An event-driven C++ simulator rebuilds the L2 order book from 10M+ updates across BTC and ETH at **[X]M events/s**. It models latency, fees, queue-aware fills and inventory risk.*
-2. *Adding LightGBM order-book-imbalance signals to an Avellaneda-Stoikov quoter raises out-of-sample net Sharpe from **[X]** to **[Y]** under walk-forward validation, with block-bootstrap 95% CIs.*
+2. *A price-time-priority L3 matching engine (add, cancel, modify, partial and full fills, O(1) cancel by order ID, pooled allocation) processes **[N]M orders/s**, with p50/p99 add-order latency of **[a]/[b] ns**. It is benchmarked on order flow derived from real BTC/ETH data, with before/after numbers for each optimisation.*
+3. *Adding LightGBM order-book-imbalance signals to an Avellaneda-Stoikov quoter raises out-of-sample net Sharpe from **[X]** to **[Y]** under walk-forward validation, with block-bootstrap 95% CIs.*
 
 A static website presents the results and an animated replay of the strategy (§10).
 
@@ -30,7 +31,7 @@ Design rules:
 
 - **One feature implementation.** Features are computed only in C++ (`featdump` and `mmsim` share `features.hpp/.cpp`). Python never recomputes them, so training and backtest cannot drift apart.
 - **LightGBM is never linked into C++.** Python writes predictions as a timestamped signal stream (`.sig`). `mmsim` applies each value only after a modelled inference latency, so a backtest can never see a prediction before it could exist.
-- **Portable core.** `cpp/include` and `cpp/src` use only standard C++20: no `<windows.h>` and no mmap. OS-specific code (fast file I/O, timers) goes only in `cpp/apps/`. This keeps the optional WASM build (M10) possible.
+- **Portable core.** `cpp/include` and `cpp/src` use only standard C++20: no `<windows.h>` and no mmap. OS-specific code (fast file I/O, timers) goes only in `cpp/apps/`. This keeps the optional WASM build (M11) possible.
 - **Fixed-point everywhere in the engine.** Prices are integer ticks and quantities are integer lots. Doubles appear only in strategy maths and metrics.
 
 ## 3. Data
@@ -109,8 +110,12 @@ Record (16 bytes): int64 ts_us (local time of the feature snapshot), float32 val
 | `types.hpp` | `Event`, file headers, `Px`/`Qty` integer types, side enums |
 | `event_reader` | Streaming `.evt` reader: a buffered `std::ifstream` in the core, and an optional memory-mapped reader in `apps/` |
 | `order_book` | L2 book. A dense ladder (array indexed by `price_ticks − base`) covers a window around mid and recenters when needed. A sorted fallback (`std::map`) holds far levels. Best bid/ask are tracked incrementally. Depth-N queries are supported. **No heap allocation per event** in steady state. |
+| `order_pool` | Fixed-capacity pool of `Order` nodes with an index-based free list. No `new`/`delete` per order; nodes are reused. |
+| `id_map` | Open-addressing flat hash map from order ID to pool index, pre-sized. Gives O(1) cancel and modify lookup without per-insert allocation. |
+| `matching_engine` | **L3 price-time-priority matching engine** (§4.1). |
+| `l3_synth` | Turns the replayed L2 deltas and trade prints into L3 order flow ("phantom" exchange orders) for the matching engine (§5). |
 | `latency` | Order-entry/cancel latency (constant + jitter, seeded `std::mt19937_64`), plus model-inference latency. Feed latency comes from the data (`local_ts − exch_ts`). |
-| `exec_sim` | Our resting orders and queue-aware fills (§5). |
+| `exec_sim` | Our orders live as real orders in the matching engine's FIFO queues, so fills are queue-aware by construction (§5). |
 | `fees` | Maker and taker fees in bps per fill. Negative maker fees (rebates) are allowed. |
 | `portfolio` | Inventory, cash, fees paid, mark-to-mid equity, and a sampled PnL series. |
 | `features` | Feature computation on the book and trade flow (§6.1) |
@@ -120,22 +125,76 @@ Record (16 bytes): int64 ts_us (local time of the feature snapshot), float32 val
 Apps (`cpp/apps/`):
 
 - `bench`: replays `.evt` files through the book only, and the full sim. It reports events/s as the median of 5 runs, with warm cache.
+- `mebench`: matching-engine benchmarks.
+  - Throughput in orders/s on (a) synthetic flow and (b) L3 flow from real `.evt` data.
+  - Per-operation latency (add, cancel, modify, aggressive match) as p50, p99 and p99.9, measured with a per-op `__rdtsc` timer harness with the timer overhead subtracted.
+  - Google Benchmark microbenchmarks (vendored in `external/benchmark`, compiled by `build.bat`).
+  - Versions are compared before and after optimisation (§4.2).
 - `featdump`: writes the feature matrix on a fixed sample grid to `.npy`.
 - `mmsim`: takes a JSON config, writes results and the PnL series, and has an optional `--record`.
+
+### 4.1 Matching engine (L3)
+
+**Semantics**
+- **Price-time priority:** best price first, then FIFO within a price level.
+- **Operations:**
+  - `add_limit(id, side, px, qty)`: if it crosses, it matches against the opposite side across as many levels as needed (partial or full fills), and any remainder rests;
+  - `add_market(side, qty)`: matches as far as liquidity allows, and the remainder is reported as unfilled;
+  - `cancel(id)`;
+  - `modify(id, new_px, new_qty)`: reducing the quantity at the same price **keeps** priority, while a price change or a quantity increase **loses** it (cancel + re-add), as on real exchanges.
+- **Errors are values, not exceptions:** `Status::{Ok, UnknownId, DuplicateId, InvalidQty, InvalidPrice}`.
+- **Fills** are reported through a non-allocating callback or listener: (maker id, taker id, px, qty, maker remaining).
+
+**Data structures and complexity**
+
+| Structure | Choice | Complexity |
+|---|---|---|
+| Price levels | Dense array ("ladder") indexed by `px − base` over a window around mid; each level is an intrusive doubly-linked FIFO of pool indices, with head, tail, total qty and order count | add O(1); access a level O(1) |
+| Best price | Kept incrementally. When the best level empties, the engine scans to the next non-empty level, with a bitmap of non-empty levels for fast find-first. | Amortised O(1) |
+| Order lookup | `id_map`: order ID → pool index | O(1) cancel and modify |
+| Memory | `order_pool` is pre-allocated; levels are pre-allocated; nothing is allocated in steady state | — |
+
+Prices outside the window trigger a recenter, which is rare and counted.
+
+The **v0 reference implementation** uses `std::map<Px, std::list<Order>>` + `std::unordered_map<id, iterator>`. It serves both as the correctness oracle (randomized differential tests) and as the "before" benchmark.
+
+**Edge-case tests (doctest):**
+- an empty book (market order, cancel, best-price queries);
+- a crossing limit order;
+- a match sweeping several levels;
+- a partial fill of the last maker;
+- a full fill that empties a level and moves the best price;
+- cancelling an unknown ID, or one already filled;
+- a duplicate ID;
+- zero or negative quantity;
+- FIFO order within a level;
+- modify keeping or losing priority;
+- recentering.
+
+The **randomized differential test** runs millions of random operations on both the optimised engine and v0 and checks that fills and book state are identical.
+
+### 4.2 Benchmark methodology
+
+- Release build (`/O2`); a warm-up phase; the median of ≥ 5 repetitions; the CPU, compiler and flags are reported.
+- Per-op latency uses `__rdtsc` around each operation. The TSC frequency is calibrated against `steady_clock`, and the empty-timer overhead is measured and subtracted. Results are reported in ns as p50, p99 and p99.9.
+- Every optimisation is logged in `docs/PROJECT.md` §10 with before/after throughput and p99, for example "pooled nodes: p99 add X → Y ns".
+- **Undefined-behaviour checks:** `.uild.bat asan` builds and runs the test suite with `/fsanitize=address`.
 
 ## 5. Execution model and assumptions
 
 Everything is configurable. These are the defaults:
 
 - **Order lifecycle.** The strategy decides at local time `t`. A new order or cancel reaches the exchange at `t + entry_latency` (default 5 ms ± jitter). Until then the old order remains live and can be filled.
-- **Queue position.** On arrival at price `p`:
-  - `queue_ahead` is the visible size at `p` at that moment (the order joins the back of the queue).
-  - Trades at `p` on our side consume `queue_ahead` first, then fill us.
-  - Decreases in the level that are not trades are treated as cancels spread uniformly through the queue: `queue_ahead *= new_size / old_size`.
-  - Increases go behind us.
-- **Trade-through.** If a trade prints through our price, we fill in full at our price.
-- **Partial fills** are supported.
-- **No self-impact on the book.** Our orders are not inserted into the replayed book, which is a standard assumption for small size. This is documented as a limitation.
+- **Queue position by L3 reconstruction** (`l3_synth` + `matching_engine`). The matching engine holds two kinds of order at each level: *phantom* orders that represent exchange liquidity, and our own orders, all in one FIFO.
+  - An **L2 level update** sets the exchange size at `p` to `X`. If the phantom volume at `p` is `V`:
+    - when `X > V`, a phantom order of `X − V` is added at the back of the queue (behind us);
+    - when `X < V`, `V − X` is cancelled from phantom orders according to the **cancel-position model**. The default is `uniform` (volume-weighted random, seeded), which equals pro-rata in expectation. The sensitivity options are `back` (optimistic for us) and `front` (pessimistic).
+    - A snapshot rebuilds all phantom levels, and our orders keep their relative positions.
+  - A **trade print** at `p` with aggressor side `a` is replayed as a marketable order of the printed quantity against side `¬a`. It consumes FIFO through phantom orders and ours, so **we fill only after the volume ahead of us has traded**. A trade at a price *through* our level fills us before it reaches the worse price.
+  - **Reconciliation.** Trades reduce `V` directly, so the next L2 update for that level does not double-count the trade.
+  - **Stream-ordering risk.** A depth update can reach us before the trade that caused it. This case is detected and counted. The handling (default: treat the decrease as a cancel; the alternative is to defer it by ≤ `reconcile_window_us`) is an M4 audit item with a dedicated test.
+- **Partial fills** come out of the FIFO matching naturally.
+- **Visibility.** Features and the strategy see only the **exchange** L2 book (phantom volume), never our own orders. Our resting orders take part in matching, but they do not move the replayed exchange book. That means there is no market impact beyond queue displacement, which is a documented limitation and reasonable for small size.
 - **Fees.** Default Binance USDT-M base tier: maker +2.0 bps, taker +5.0 bps. Sensitivity runs use maker 0 and −0.5 bps. Market making only uses passive orders; the strategy takes liquidity only on an optional inventory-flatten rule, which pays the taker fee.
 - **Inventory risk.**
   - There is a hard limit `|q| ≤ q_max`: the quote that would increase exposure is withdrawn.
@@ -258,25 +317,32 @@ Commit and push to `origin/main` at the completion of each milestone.
   - doctest covers snapshot reset, level delete, depth queries, and recentering;
   - the book matches a naive `std::map` reference book at every batch end on a full day (randomized checks);
   - `bench` reports events/s over all files.
-- [ ] **M3 Execution sim.** `latency`, `exec_sim`, `fees`, `portfolio`. *Accept:* unit tests for
-  - queue depletion by trades and cancels;
+- [ ] **M3 Matching engine.** `order_pool`, `id_map`, `matching_engine` (optimised) + v0 reference, `l3_synth`, `mebench`, vendored Google Benchmark, `asan` build target. *Accept:*
+  - every edge-case test in §4.1 passes;
+  - the randomized differential test passes over ≥ 10M random ops against v0;
+  - the ASan test run is clean;
+  - `mebench` reports orders/s and p50/p99/p99.9 per op for v0 vs optimised, on synthetic flow and on L3 flow derived from real data;
+  - the numbers are logged in PROJECT §10.
+- [ ] **M4 Execution sim.** `latency`, `exec_sim` (on the matching engine), `fees`, `portfolio`. *Accept:* unit tests for
+  - queue depletion by trades and by each cancel-position model;
+  - L2/phantom reconciliation (no double count after a trade);
   - trade-through;
   - partial fills;
   - order-arrival latency (an order can't fill before it arrives);
   - fee arithmetic;
   - inventory limits.
-- [ ] **M4 AS baseline.** `strategy_as`, `mmsim` with a JSON config, PnL series output. *Accept:*
+- [ ] **M5 AS baseline.** `strategy_as`, `mmsim` with a JSON config, PnL series output. *Accept:*
   - runs on all days;
   - sanity checks: γ → 0 widens risk-neutrally, a larger γ reduces |q|, zero latency fills more;
   - results are written to the run dir.
-- [ ] **M5 Features.** `features`, `featdump`. *Accept:*
+- [ ] **M6 Features.** `features`, `featdump`. *Accept:*
   - the no-lookahead perturbation test passes;
   - feature values match a slow Python reference on a 1-hour slice.
-- [ ] **M6 LightGBM + walk-forward.** `train.py`, `walkforward.py`, `.sig` writer, AS+ML in `mmsim`. *Accept:*
+- [ ] **M7 LightGBM + walk-forward.** `train.py`, `walkforward.py`, `.sig` writer, AS+ML in `mmsim`. *Accept:*
   - out-of-sample IC/R² is reported per fold;
   - each fold's test day is evaluated exactly once (asserted);
   - `backtest-auditor` review is passed.
-- [ ] **M7 Statistics + report.** `bootstrap.py` (tested against known cases, e.g. an i.i.d. normal Sharpe CI), `report.py`. *Accept:* the headline table with CIs and the ablations (h = 1 s / 5 s, OBI-only vs full features, linear regression vs LightGBM, spread-skew on/off, fee scenarios, latency sweep).
-- [ ] **M8 Perf + README.** Profile and optimize the book and the event loop, then fill the README with the bench numbers and Sharpe results (with run IDs).
-- [ ] **M9 Site.** Exporter, Results, Replay theater, Parameter explorer, Methodology, Pages workflow. *Accept:* the public URL loads, the numbers match `results/summary`, and clips play smoothly at 60 fps.
-- [ ] **M10 (optional) WASM.** Emscripten build of the core and the in-browser sim page.
+- [ ] **M8 Statistics + report.** `bootstrap.py` (tested against known cases, e.g. an i.i.d. normal Sharpe CI), `report.py`. *Accept:* the headline table with CIs and the ablations (h = 1 s / 5 s, OBI-only vs full features, linear regression vs LightGBM, spread-skew on/off, fee scenarios, latency sweep).
+- [ ] **M9 Perf + README.** Profile and optimise the L2 book, the matching engine and the event loop. Fill the README with the benchmark table (events/s, orders/s, p50/p99 per op, before/after), the design decisions and the Sharpe results (with run IDs).
+- [ ] **M10 Site.** Exporter, Results, Replay theater, Parameter explorer, Methodology, Pages workflow. *Accept:* the public URL loads, the numbers match `results/summary`, and clips play smoothly at 60 fps.
+- [ ] **M11 (optional) WASM.** Emscripten build of the core and the in-browser sim page.

@@ -5,14 +5,15 @@
 This project replays real Binance BTC and ETH order-book data in an event-driven C++ simulator. It runs an Avellaneda-Stoikov market maker that uses LightGBM order-book-imbalance signals. The simulator models latency, exchange fees, queue-aware fills and inventory risk, and evaluates the strategy out of sample with walk-forward validation and block-bootstrap confidence intervals.
 
 > **Status:** in development. M0 (scaffold) is complete. See the [milestones in SPEC.md](SPEC.md#12-milestones).
-> **Live site:** *coming at milestone M9.*
+> **Live site:** *coming at milestone M10.*
 
 ## Headline results
 
 | Claim | Result | Evidence |
 |---|---|---|
-| L2 book rebuild throughput (10M+ BTC/ETH updates) | *pending M8* | run ID |
-| Out-of-sample net Sharpe, AS → AS + LightGBM (95% CI) | *pending M7* | run ID |
+| L2 book rebuild throughput (10M+ BTC/ETH updates) | *pending M9* | run ID |
+| Matching engine: orders/s; p50/p99 add-order latency (v0 → optimised) | *pending M3* | run ID |
+| Out-of-sample net Sharpe, AS → AS + LightGBM (95% CI) | *pending M8* | run ID |
 
 Numbers are filled only from logged, reproducible runs. See [docs/PROJECT.md §11](docs/PROJECT.md#11-results).
 
@@ -31,8 +32,8 @@ Numbers are filled only from logged, reproducible runs. See [docs/PROJECT.md §1
 
 | Path | Contents |
 |---|---|
-| [cpp/include/mmsim/](cpp/include/mmsim/), [cpp/src/](cpp/src/) | Portable C++20 engine core: order book, execution sim, features, strategy |
-| [cpp/apps/](cpp/apps/) | Executables: `mmsim` (backtest), `featdump` (features), `bench` (throughput) |
+| [cpp/include/mmsim/](cpp/include/mmsim/), [cpp/src/](cpp/src/) | Portable C++20 engine core: L2 book, L3 matching engine, execution sim, features, strategy |
+| [cpp/apps/](cpp/apps/) | Executables: `mmsim` (backtest), `featdump` (features), `bench` (L2 replay throughput), `mebench` (matching-engine benchmarks) |
 | [cpp/tests/](cpp/tests/) | doctest unit tests |
 | [python/mmml/](python/mmml/) | Data pipeline, LightGBM training, walk-forward, bootstrap, reports, site export |
 | [python/tests/](python/tests/) | pytest tests |
@@ -62,4 +63,4 @@ npm --prefix site install
 npm --prefix site run dev
 ```
 
-Data download, conversion and backtest commands will be added here as milestones M1–M6 land.
+Data download, conversion and backtest commands will be added here as milestones M1–M7 land.
