@@ -5,7 +5,7 @@
 This project replays real Binance BTC and ETH order-book data in an event-driven C++ simulator. It runs an Avellaneda-Stoikov market maker that uses LightGBM order-book-imbalance signals. The simulator models latency, exchange fees, queue-aware fills and inventory risk, and evaluates the strategy out of sample with walk-forward validation and block-bootstrap confidence intervals.
 
 > **Status:** in development. M0 (scaffold) is complete. See the [milestones in SPEC.md](SPEC.md#12-milestones).
-> **Live site:** *coming at milestone M10.*
+> **Live site:** *coming with the F1 front-end track.*
 
 ## Headline results
 

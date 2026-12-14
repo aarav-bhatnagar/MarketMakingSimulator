@@ -196,6 +196,7 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-14 | Keep the engine core portable standard C++ | Use Windows-specific I/O (mmap) in the core | Needed for the WASM milestone. OS-specific fast paths go in `cpp/apps/` only. |
 | 2026-12-14 | Apply ML only to the mid-price forecast; keep inventory and spread control as AS closed form | End-to-end learned quoting policy (e.g. RL) | The martingale assumption is AS's main blind spot. A narrow ML role keeps risk control auditable, and α = 0 recovers the baseline exactly. |
 | 2026-12-14 | Add a linear-regression ablation on the same features | LightGBM only | Separates "imbalance is informative" from "nonlinear trees add value". |
+| 2026-12-14 | Build both the static results site and the in-browser WASM sim as core deliverables. The site starts now from a mockup (track F1), and WASM starts once the AS strategy works (M5). | Static only; WASM as an optional extra | The static site shows rigorous results; WASM lets visitors test their own parameters. Starting the site early means the recruiter-facing part is never last-minute. |
 | 2026-12-14 | Add an L3 price-time-priority matching engine, and run our quotes as real orders in it on top of L2→L3 reconstructed queues | Only track a statistical `queue_ahead` counter on the L2 book | Queue position becomes explicit FIFO instead of a formula. The engine is also a strong standalone component, with ops, edge cases, O(1) cancel and pools, benchmarked on realistic flow. |
 | 2026-12-14 | Matching engine: dense price ladder + intrusive FIFO lists + ID→pool-index hash map + pre-allocated pool; keep a `std::map`/`std::list` v0 | Use `std::map` levels only; per-order heap allocation | O(1) add, cancel and modify with no steady-state allocation and cache-friendly layouts. v0 serves as both the correctness oracle and the "before" benchmark. |
 | 2026-12-14 | Per-op latency harness (`__rdtsc`, overhead-subtracted) plus vendored Google Benchmark | Google Benchmark only | Google Benchmark reports mean time per iteration well, but the p99 latency per operation needs every operation timed individually. |
@@ -210,7 +211,6 @@ Known from the design, and to be expanded with evidence:
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:
-- the WASM in-browser simulator (M11);
 - more venues and symbols;
 - contiguous multi-week data (live recorder or paid Tardis) to test regime robustness;
 - a reinforcement-learning quoter as a further comparison.

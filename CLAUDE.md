@@ -43,7 +43,7 @@ ML-Enhanced Market Making Simulator. This is a C++20 event-driven L2 simulator f
 | `data-engineer` | Tardis download and conversion, `.evt`/`.sig` formats, data validation |
 | `cpp-sim-engineer` | Engine modules, apps, MSVC build, tests, performance |
 | `quant-researcher` | Features design, LightGBM, walk-forward, bootstrap, reports |
-| `frontend-engineer` | `site/`, the export contract, canvas replay, Pages deploy, WASM (M11) |
+| `frontend-engineer` | `site/` (F1 from the approved mockup, then M10 with real results), the export contract, canvas replay, Pages deploy, WASM demo (M11) |
 | `backtest-auditor` | Read-only review for leakage, lookahead, optimistic fills and statistics errors |
 
 ## Workflow

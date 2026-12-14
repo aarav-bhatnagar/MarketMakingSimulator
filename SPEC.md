@@ -31,7 +31,7 @@ Design rules:
 
 - **One feature implementation.** Features are computed only in C++ (`featdump` and `mmsim` share `features.hpp/.cpp`). Python never recomputes them, so training and backtest cannot drift apart.
 - **LightGBM is never linked into C++.** Python writes predictions as a timestamped signal stream (`.sig`). `mmsim` applies each value only after a modelled inference latency, so a backtest can never see a prediction before it could exist.
-- **Portable core.** `cpp/include` and `cpp/src` use only standard C++20: no `<windows.h>` and no mmap. OS-specific code (fast file I/O, timers) goes only in `cpp/apps/`. This keeps the optional WASM build (M11) possible.
+- **Portable core.** `cpp/include` and `cpp/src` use only standard C++20: no `<windows.h>` and no mmap. OS-specific code (fast file I/O, timers) goes only in `cpp/apps/`. This is required for the WASM build (M11).
 - **Fixed-point everywhere in the engine.** Prices are integer ticks and quantities are integer lots. Doubles appear only in strategy maths and metrics.
 
 ## 3. Data
@@ -292,7 +292,15 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
 
 The schema is defined in `site/src/data/types.ts` and kept in sync with the exporter.
 
-**C — optional:** an Emscripten build of the core to `mmsim.wasm`. It runs a bundled ~10-min slice with live sliders in the browser and is labelled slice-only.
+**C — core (M11), the interactive demo.** An Emscripten build of the engine core (matching engine, execution sim and AS strategy) to `mmsim.wasm`, loaded by the site.
+- It runs a bundled ~10-min BTC slice, plus the precomputed LightGBM signal for that slice, entirely in the browser.
+- Visitors change γ, order latency, maker fee and α with sliders. The sim re-runs in about a second and the heatmap, quotes, fills, inventory and PnL update.
+- A live events/s counter shows the engine's speed on the visitor's own machine.
+- It is labelled "single slice, illustrative". The scientific result stays the precomputed walk-forward study (A).
+
+**Two roles:**
+- the **static site (A)** shows the most impressive, rigorously produced results;
+- **WASM (C)** lets visitors see what their own parameters do.
 
 ## 11. Repo layout
 
@@ -305,7 +313,13 @@ site/   .claude/agents/   .vscode/tasks.json
 
 ## 12. Milestones
 
-Commit and push to `origin/main` at the completion of each milestone.
+Commit and push to `origin/main` at the completion of each milestone. The front-end track (F1) runs in parallel with the engine milestones.
+
+- [ ] **F1 Site v1 (parallel track, starts now).** Build the static site from the approved mockup (canvas: https://claude.ai/artifact/VnYQLsDf38Hid7FCuvsVY8): landing, Replay theater (canvas renderer), Results, Methodology. It uses the typed data contract with mock data labelled "illustrative", synthetic replay clips, and a GitHub Pages workflow with a live URL. *Accept:*
+  - the public URL loads;
+  - Lighthouse performance ≥ 90 on desktop;
+  - the replay runs at 60 fps;
+  - every mock number is visibly labelled.
 
 - [x] **M0 Scaffold.** Docs, agents, `build.bat`, venv, vendored headers, site scaffold. *Accept:* `.\build.bat all` passes; pytest passes; `npm --prefix site run build` passes.
 - [ ] **M1 Data.** `mmml.data.download` (resumable, retries, skip-if-present) and `mmml.data.convert` (polars → `.evt`) for 24 symbol-days. *Accept:*
@@ -344,5 +358,9 @@ Commit and push to `origin/main` at the completion of each milestone.
   - `backtest-auditor` review is passed.
 - [ ] **M8 Statistics + report.** `bootstrap.py` (tested against known cases, e.g. an i.i.d. normal Sharpe CI), `report.py`. *Accept:* the headline table with CIs and the ablations (h = 1 s / 5 s, OBI-only vs full features, linear regression vs LightGBM, spread-skew on/off, fee scenarios, latency sweep).
 - [ ] **M9 Perf + README.** Profile and optimise the L2 book, the matching engine and the event loop. Fill the README with the benchmark table (events/s, orders/s, p50/p99 per op, before/after), the design decisions and the Sharpe results (with run IDs).
-- [ ] **M10 Site.** Exporter, Results, Replay theater, Parameter explorer, Methodology, Pages workflow. *Accept:* the public URL loads, the numbers match `results/summary`, and clips play smoothly at 60 fps.
-- [ ] **M11 (optional) WASM.** Emscripten build of the core and the in-browser sim page.
+- [ ] **M10 Site with real results.** `export_site.py`, real replay clips from `mmsim --record`, real Results, ablations and benchmark charts, Parameter explorer (precomputed grid), screenshots and a replay GIF in the README. *Accept:* the public URL loads, the numbers match `results/summary`, and clips play smoothly at 60 fps.
+- [ ] **M11 WASM interactive demo (core; starts as soon as M5 lands).** Emscripten build target for the core, a bundled slice + signal, a JS↔WASM API (run(config) → series), and the "Try it" section wired to live sliders. *Accept:*
+  - the results match the native `mmsim` on the same slice and config, bit-exact or within a stated tolerance;
+  - a re-run takes under about 2 s on a laptop;
+  - the bundle is under about 15 MB compressed;
+  - it is labelled illustrative.
