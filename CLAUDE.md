@@ -47,5 +47,11 @@ ML-Enhanced Market Making Simulator. This is a C++20 event-driven L2 simulator f
 
 ## Workflow
 - Work milestone by milestone (SPEC §12). Tick the checkbox when a milestone's acceptance criteria are met.
+- **Documentation:** `README.md` is the front page (links, headline results, quickstart). `docs/PROJECT.md` is the design & evaluation report. At every milestone, update `docs/PROJECT.md`:
+  - fill in the relevant sections;
+  - add a decision-log row for each non-trivial choice (alternatives + reasoning);
+  - add test and audit findings, performance before/after numbers, and results with run IDs;
+  - add a timeline row.
+  Update the README quickstart and results table when commands or numbers change.
 - **At the completion of each milestone, commit and push to `origin/main`.** Use a commit message like `M<n>: <summary>`. Before committing, run `.\build.bat all` and pytest, and run `npm --prefix site run build` if `site/` changed.
 - Don't commit `data/`, `bin/`, `build/`, `.venv/`, `node_modules/` or large result files.

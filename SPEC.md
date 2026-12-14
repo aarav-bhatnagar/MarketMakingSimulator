@@ -238,7 +238,7 @@ The schema is defined in `site/src/data/types.ts` and kept in sync with the expo
 ## 11. Repo layout
 
 ```
-SPEC.md CLAUDE.md PROMPT.md README.md build.bat requirements.txt pyproject.toml
+SPEC.md CLAUDE.md PROMPT.md README.md docs/PROJECT.md build.bat requirements.txt pyproject.toml
 cpp/{include/mmsim,src,apps,tests}   external/{doctest,nlohmann}
 python/mmml/{data,...}  python/tests   configs/   data/ (gitignored)   results/
 site/   .claude/agents/   .vscode/tasks.json

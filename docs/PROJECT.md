@@ -1,0 +1,197 @@
+# ML-Enhanced Market Making Simulator — Design & Evaluation Report
+
+> This document tells the story of the project: what was built, why it was built that way, how it was tested, and what the results show. **SPEC.md** is the precise build contract (formats, models, milestones). **This file** explains the reasoning and the evidence behind it. Sections fill in as milestones complete. A section marked *Pending (Mn)* has not been reached yet.
+
+**Status:** M0 (scaffold) complete. Last updated 2026-12-14.
+
+## Contents
+1. [Motivation & goals](#1-motivation--goals)
+2. [Background primer](#2-background-primer)
+3. [Tools & environment](#3-tools--environment)
+4. [Architecture](#4-architecture)
+5. [Data](#5-data)
+6. [Simulator design](#6-simulator-design)
+7. [Strategy & ML](#7-strategy--ml)
+8. [Evaluation methodology](#8-evaluation-methodology)
+9. [Testing strategy](#9-testing-strategy)
+10. [Performance engineering](#10-performance-engineering)
+11. [Results](#11-results)
+12. [Limitations & threats to validity](#12-limitations--threats-to-validity)
+13. [Decision log](#13-decision-log)
+14. [Timeline](#14-timeline)
+15. [Future work](#15-future-work)
+
+---
+
+## 1. Motivation & goals
+
+A market maker earns the bid-ask spread by quoting on both sides of the book. It pays for this in two ways:
+
+- **inventory risk**: holding a position while the price moves;
+- **adverse selection**: getting filled just before the price moves against it.
+
+The classic Avellaneda-Stoikov (AS) model handles inventory risk by skewing quotes. It assumes the mid-price is a martingale, which means it has no view on where the price goes next. Short-horizon order-book signals, such as the imbalance between resting bid and ask volume, are known to carry information about the next few seconds of price movement.
+
+The question this project answers is: **does feeding a machine-learned short-horizon signal into an AS quoter improve risk-adjusted returns after realistic costs, out of sample?**
+
+Answering that honestly needs two things:
+
+1. **A simulator realistic enough that the answer means something.** It replays the real L2 order book at full resolution. It models latency, so orders and cancels arrive late. It models queue position, so a resting order fills only after the volume ahead of it trades. It also charges exchange fees and enforces inventory limits. Many published backtests flatter market making by assuming instant, front-of-queue fills. This one is designed not to.
+2. **An evaluation protocol that can't be fooled.** It uses walk-forward validation, touches each test day exactly once, gives the baseline the same tuning budget, and reports confidence intervals rather than point estimates.
+
+**Success criteria**
+- The C++ engine rebuilds the L2 book for BTC and ETH from 10M+ real updates, verified against a reference implementation, with throughput measured in events/s.
+- The out-of-sample net Sharpe of AS + LightGBM vs AS-only is reported with block-bootstrap 95% CIs, including a paired CI on the difference. The result is reported whatever the sign turns out to be.
+- A public website lets anyone inspect the results and watch the strategy trade.
+
+## 2. Background primer
+
+**L2 order book.** The exchange publishes the total resting size at each price level, without individual orders. An *incremental* feed sends "level p on side s now has size x" (x = 0 removes the level), after an initial snapshot. Rebuilding the book means applying these updates in order.
+
+**Avellaneda–Stoikov (2008).** A market maker with risk aversion γ, holding inventory q, quotes around a *reservation price* `r = s − qγσ²τ` rather than the mid s. That shifts both quotes away from the side that would grow the position. The optimal total spread is `γσ²τ + (2/γ)ln(1 + γ/k)`, where k describes how fast fill probability decays with distance from mid. Guéant, Lehalle & Fernandez-Tapia (2013) derive closed-form solutions for the case with inventory limits.
+
+**Order-book imbalance (OBI)** is `(bid volume − ask volume) / (bid volume + ask volume)` over the top n levels. It is a well-documented short-horizon predictor of the next mid move. Related signals:
+- **microprice** (Stoikov 2018), an imbalance-weighted fair price;
+- **order-flow imbalance, OFI** (Cont, Kukanov & Stoikov 2014), the net flow of liquidity added and removed at the best quotes.
+
+**Stationary block bootstrap** (Politis & Romano 1994). PnL returns are autocorrelated, so a plain bootstrap understates uncertainty. Resampling blocks of random geometric length keeps the dependence structure. The mean block length is chosen with the Politis–White (2004) method.
+
+References
+- Avellaneda, M. & Stoikov, S. (2008). High-frequency trading in a limit order book. *Quantitative Finance* 8(3).
+- Guéant, O., Lehalle, C.-A. & Fernandez-Tapia, J. (2013). Dealing with the inventory risk. *Mathematics and Financial Economics* 7.
+- Cont, R., Kukanov, A. & Stoikov, S. (2014). The price impact of order book events. *Journal of Financial Econometrics* 12(1).
+- Stoikov, S. (2018). The micro-price. *Quantitative Finance* 18(12).
+- Politis, D. & Romano, J. (1994). The stationary bootstrap. *JASA* 89(428).
+- Politis, D. & White, H. (2004). Automatic block-length selection for the dependent bootstrap. *Econometric Reviews* 23(1). (Corrected in Patton, Politis & White 2009.)
+
+## 3. Tools & environment
+
+| Area | Choice | Why |
+|---|---|---|
+| Engine language | C++20 | Replaying 10M+ events per run needs a tight, allocation-free loop. Fixed-point integer prices make book logic exact. |
+| Compiler / build | MSVC 14.52 (VS 18 Build Tools) via `vcvars64.bat` + `cl`, driven by `build.bat`; no CMake | Same native-Windows technique as the author's earlier C++ project. Zero extra tooling, and `/W4 /WX /permissive-` keeps the code strict. |
+| C++ libraries | doctest (tests) and nlohmann/json (configs), vendored single headers in `external/` | No package manager needed, and builds are reproducible. |
+| Research language | Python 3.14 in `.venv`, pinned `requirements.txt` | polars for fast CSV conversion, numpy/scipy for statistics, pytest. |
+| ML model | LightGBM 4.7.0 (CPU) | Strong on tabular features, fast, deterministic when seeded. |
+| Data | Tardis.dev free samples (Binance USDT-M perps, 1st of each month) | Real tick-level incremental L2 + trades, with no cost or API key. |
+| Front end | React + TypeScript + Vite on GitHub Pages | A static, free, permanent public link. Canvas rendering for the replay. |
+| Dev process | Claude Code with five project sub-agents (`.claude/agents/`) | Separates concerns (data, engine, research, front end) and adds an independent read-only **backtest auditor** to catch leakage. |
+
+**Machine:** AMD Ryzen AI 9 HX 370, 31 GB RAM, NVIDIA RTX 5080 Laptop GPU, Windows 11.
+
+**GPU finding.** We tested whether the RTX 5080 could speed up LightGBM training. The PyPI LightGBM 4.7.0 wheel for Windows is built **without** GPU support (`GPU Tree Learner was not enabled in this build`). CPU training on 2M rows × 30 features × 200 rounds took **8.8 s**. That is fast enough that a source build with GPU support isn't justified for now. We will revisit this only if hyperparameter searches become a bottleneck.
+
+## 4. Architecture
+
+```
+Tardis .csv.gz ─(Python: download, convert)─> data/bin/<SYM>_<DATE>.evt   (32-byte fixed records)
+        ├─> bench.exe     events/s throughput
+        ├─> featdump.exe  feature matrix (.npy) ─> Python: labels, LightGBM, walk-forward ─> .sig signal stream
+        └─> mmsim.exe     backtest (AS or AS+ML, reads .sig) ─> PnL series, results, replay clips
+                                                           └─> Python: bootstrap, report, site export ─> GitHub Pages
+```
+
+Key architectural decisions (details in §13):
+
+- **Features are computed only in C++.** Training (via `featdump`) and backtesting (inside `mmsim`) call the same code. This removes a whole class of train/serve skew bugs.
+- **LightGBM is not linked into C++.** Python writes predictions as a timestamped signal stream. The simulator releases each prediction only after a modelled inference latency. This keeps the C++ build dependency-free and makes the "no peeking" guarantee explicit and testable.
+- **A compact binary event format.** Parsing CSV at tens of millions of rows per day would dominate runtime. Converting once to fixed 32-byte records makes replay I/O-trivial, and keeps the throughput measurement about the engine itself.
+- **A portable engine core.** No OS-specific code goes into `cpp/src`, so the same engine can later compile to WebAssembly and run in the browser (milestone M10).
+
+## 5. Data
+
+**Source.** Tardis.dev free samples for `binance-futures`:
+- `incremental_book_L2`: level updates with snapshot rows;
+- `trades`: each trade with its aggressor side.
+
+Both have exchange and local timestamps in microseconds. The symbols are BTCUSDT and ETHUSDT. The planned range is 2024-12-01 → 2025-11-01, which is 24 symbol-days.
+
+**Schema (verified 2025-11-01):**
+```
+incremental_book_L2: exchange,symbol,timestamp,local_timestamp,is_snapshot,side,price,amount
+trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amount
+```
+
+**Data facts and caveats**
+- The free samples cover only the **1st of each month**, so the test days are non-contiguous. That is acceptable for evaluating a strategy that goes flat at the end of each day. It does mean that regime changes between months show up as unmodelled jumps between folds.
+- A `HEAD` request returns 404 while `GET` works. The downloader uses `GET` only.
+- **Time ordering.** Events are ordered by **local** timestamp, which is what a trading client actually sees. Exchange-to-local feed latency is therefore taken from real data, not assumed.
+
+**Dataset statistics** *(Pending (M1): events per file, book vs trade split, snapshot counts, tick and lot sizes verified from data.)*
+
+## 6. Simulator design
+*Pending (M2–M3).* This section will cover:
+- the order-book data structure, with the alternatives benchmarked;
+- the event loop;
+- the latency, queue-aware fill, fee and inventory models, with their assumptions and how each is justified.
+
+## 7. Strategy & ML
+*Pending (M4–M6).* This section will cover:
+- the AS implementation and calibration of σ and k;
+- the feature set and why each feature is there;
+- labels and horizon choice;
+- LightGBM setup;
+- how the signal enters the quotes (reservation-price shift, spread skew).
+
+## 8. Evaluation methodology
+*Pending (M6–M7).* This section will cover:
+- the walk-forward design;
+- the anti-leakage rules and how each is enforced;
+- the Sharpe definition;
+- the bootstrap implementation and its validation on synthetic data.
+
+## 9. Testing strategy
+*Pending (from M1).* This section will cover:
+- the unit-test inventory;
+- the equivalence test against a reference order book;
+- the no-lookahead perturbation test;
+- statistics checked against known cases;
+- a log of `backtest-auditor` findings and how each was resolved.
+
+## 10. Performance engineering
+*Pending (M2, M8).* This section will cover:
+- the benchmark method;
+- a log of each optimisation with before and after events/s.
+
+## 11. Results
+*Pending (M7–M8).* This section will hold:
+- the headline Sharpe table with 95% CIs and the paired ΔSharpe CI;
+- per-day PnL;
+- ablations (horizon, feature subsets, spread skew, fee and latency sensitivity).
+
+Every number will cite its run ID.
+
+## 12. Limitations & threats to validity
+Known from the design, and to be expanded with evidence:
+- **No self-impact.** Our orders are not inserted into the replayed book. This is reasonable only for small size.
+- **Queue position is inferred, not observed.** L2 data doesn't show individual orders, so cancels are assumed to be spread pro-rata through the queue.
+- **Non-contiguous sample days.** There are a limited number of test days, which means wide confidence intervals.
+- **One venue, two symbols, a single 12-month window.**
+
+## 13. Decision log
+
+| Date | Decision | Alternatives considered | Reasoning |
+|---|---|---|---|
+| 2026-12-14 | Build natively on Windows with MSVC (`vcvars64` + `cl` + `build.bat`), no CMake | WSL Ubuntu (g++ 15); MSVC + CMake/Ninja | Author's preference and existing workflow (FlappyBirdC++). It keeps the toolchain minimal. Profiling on WSL would have been easier, but that was outweighed. |
+| 2026-12-14 | Data from Tardis.dev free first-of-month samples | Recording live via Binance WebSocket; paid Tardis API | Real full-resolution L2 data immediately and at no cost. The trade-off is non-contiguous days (§5). |
+| 2026-12-14 | Compute features only in C++; Python consumes `featdump` output | Compute features in Python for training | A single implementation removes train/backtest feature skew. |
+| 2026-12-14 | Precompute predictions as a `.sig` stream instead of linking LightGBM into C++ | LightGBM C API; treelite or lleaves codegen | No C++ dependency. Inference latency is modelled explicitly. Lookahead is easy to audit. |
+| 2026-12-14 | Order events by local timestamp, with stable tie-break | Exchange timestamp | Matches what a real client observes, and uses real feed latency. |
+| 2026-12-14 | Front end: static React site on GitHub Pages now (option A), in-browser WASM sim later (option C) | Local FastAPI live app; Streamlit | Public, free and robust first. WASM adds interactivity later without blocking the main deliverable. |
+| 2026-12-14 | LightGBM on CPU | GPU (RTX 5080) | The PyPI wheel has no GPU support, and CPU training is already fast (8.8 s for 2M×30×200 rounds). |
+| 2026-12-14 | Keep the engine core portable standard C++ | Use Windows-specific I/O (mmap) in the core | Needed for the WASM milestone. OS-specific fast paths go in `cpp/apps/` only. |
+| 2026-12-14 | Sharpe on 1-min mark-to-mid PnL, 365-day annualization; walk-forward with one-shot test days; paired stationary-bootstrap CIs | Daily Sharpe; k-fold CV | 1-min sampling gives enough observations from about 20 test days. k-fold would leak future information in time series. |
+
+## 14. Timeline
+
+| Milestone | Date | Commit | Notes |
+|---|---|---|---|
+| Repo initialised | 2026-12-14 | `26cd70d` | README only |
+| M0 Scaffold | 2026-12-14 | `c83ea82` | Spec, agents, build tooling, venv, site placeholder; this doc added afterwards |
+
+## 15. Future work
+*Collected as the project progresses.* Initial ideas:
+- the WASM in-browser simulator (M10);
+- more venues and symbols;
+- contiguous multi-week data (live recorder or paid Tardis) to test regime robustness;
+- a reinforcement-learning quoter as a further comparison.
