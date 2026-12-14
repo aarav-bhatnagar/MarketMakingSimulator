@@ -243,16 +243,31 @@ Everything is configurable. These are the defaults:
 - Option, ablated: `spread_skew`, which widens the side the signal points against by `β·|ŝ|`.
 - `α` (and `β`) are tuned on validation days only.
 
-### 6.1 Features (`featdump`, sample grid default 100 ms of local time)
+### 6.1 Features (`features.hpp/.cpp`, `featdump`; grid default 100 ms of local time)
 
-- Order-book imbalance `OBI_n = (Σbid_n − Σask_n)/(Σbid_n + Σask_n)` for n ∈ {1, 3, 5, 10}
-- Microprice − mid (in ticks)
-- Spread (in ticks)
-- OFI (Cont–Kukanov–Stoikov) summed over 100 ms, 1 s, 5 s
-- Trade-flow imbalance (signed volume / total) over 1 s, 5 s, 30 s
-- Trade count and volume rates
-- Realized vol (EWMA) and mid returns over 1 s, 5 s, 30 s
-- Time of day (sin/cos)
+`featdump <in.evt> <out_prefix> [--grid-ms 100] [--rv-half-life-s 30]` writes `<prefix>.npy` (NumPy v1.0, `<f8`, C order, shape (n, 25)) and `<prefix>.json`. The JSON has these fields: symbol, date, tick_size, lot_size, grid_ms, n_samples, columns, warmup_end_ts_us, featdump_version, notes, gaps_us, gap_total_s, reset_refill_end_ts_us, snapshot_block_ts_us, dup_snapshot_blocks, n_valid, and run stats. `grid_ms` must divide 1000.
+
+- **Sampling.** The row at T = k·grid (aligned to UTC) is the state after every event with local_ts ≤ T and after none with local_ts > T, whatever the event type or batch flag.
+- **Columns.** The first three are `ts_us`, `mid` (= (b+a)/2·tick; NaN if a side is empty) and `valid` (both sides present, b < a, and not inside a gap).
+- **OBI.** `obi_{1,3,5,10}` = (Σbid_n − Σask_n)/(Σbid_n + Σask_n), in lots.
+- **Microprice.** `microprice_minus_mid_ticks` = (a−b)(qb−qa)/(2(qa+qb)).
+- **Spread.** `spread_ticks` = a − b.
+- **OFI.** `ofi_{100ms,1s,5s}` is the Cont–Kukanov–Stoikov L1 OFI, evaluated at every **book batch end**:
+  - e = [b′≥b]qb′ − [b′≤b]qb − [a′≤a]qa′ + [a′≥a]qa;
+  - it is summed over the batch ends in (T−W, T] and divided by the mean L1 depth (qb′+qa′)/2 over the same batch ends, which makes it scale-free across symbols;
+  - it is 0 if the window holds no batch end.
+- **Trade flow.** `tfi_{1s,5s,30s}` = (buy − sell aggressor lots)/(sum) over (T−W, T], or 0 if there are no trades. `trade_count_W` and `trade_vol_W` are totals over the window.
+- **Realised vol.** `rv_ewma` = √(debiased EWMA of squared grid-step mid log-returns × 1000/grid_ms), with a half-life of 30 s.
+- **Returns.** `ret_W` = ln(mid_T / mid_{T−W}), or NaN unless both samples are valid and in the same snapshot epoch.
+- **Time of day.** `tod_sin` and `tod_cos` use seconds since UTC midnight.
+- **Windows are exact.** Integer buckets of gcd(grid, 100) ms with integer running sums.
+- **Before the book.** Trades before the first snapshot are skipped.
+- **Resets (A1-S4).**
+  - At the start of every snapshot block, all windowed state is cleared: the OFI and trade buckets, the OFI baseline, the mid history and the rv EWMA. No feature mixes the pre-gap book with the new snapshot.
+  - A gap runs from the last non-snapshot book row before a mid-day block to the last row of that block.
+  - Rows with gap_start < T < gap_end get `valid = 0`. This mask is an **offline post-pass**, because it needs the later snapshot, so it is a data-hygiene flag and not a real-time input. The streaming engine (used by mmsim) is strictly causal.
+  - Downstream drops labels whose (T, T+h] intersects a gap.
+- **Warm-up.** `warmup_end_ts_us` = the first snapshot + 30 s, rounded up to the grid (the feature warm-up). This is not the 30-minute strategy warm-up of §7.
 
 ### 6.2 Labels and model
 
@@ -387,7 +402,7 @@ Commit and push to `origin/main` at the completion of each milestone. The front-
   - runs on all days;
   - sanity checks: γ → 0 widens risk-neutrally, a larger γ reduces |q|, zero latency fills more;
   - results are written to the run dir.
-- [ ] **M6 Features.** `features`, `featdump`. *Accept:*
+- [x] **M6 Features.** `features`, `featdump`. *Accept:*
   - the no-lookahead perturbation test passes;
   - feature values match a slow Python reference on a 1-hour slice.
 - [ ] **M7 LightGBM + walk-forward.** `train.py`, `walkforward.py`, `.sig` writer, AS+ML in `mmsim`. *Accept:*

@@ -197,6 +197,39 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 - 44 pytest tests with synthetic CSV.gz files and a fake HTTP server (resume, retry, wrong-size refusal, every converter failure case, round-trip of `.evt` and `.sig`).
 - **Independent spot check:** I rebuilt ETH 2025-11-01 directly from the raw CSVs with a separate script (not using `convert.py`). All 71,600,245 rows match the `.evt` exactly in every field, including the snapshot flag.
 
+**M6 tests (features):**
+- **doctest** (`cpp/tests/test_features.cpp`, 12 cases) covers:
+  - each feature on hand-built sequences;
+  - exclusive left window edges;
+  - an event at exactly T being included, and one at T+1 µs being excluded;
+  - pre-book trades;
+  - a reset that clears windows, records the gap, masks gap rows and has no OFI across the reset;
+  - merged-snapshot duplicate detection;
+  - gaps longer than 30 s;
+  - grid-independence (50 and 500 ms grids against 100 ms);
+  - the npy header.
+- **No-lookahead acceptance test.**
+  - Setup: 12 random T values (on and off the grid), each with 4 perturbation modes:
+    - delete the future;
+    - scramble the future;
+    - inject a mid-day snapshot;
+    - drop half the future.
+  - In every mode, a book row and a trade are injected at T+1 µs.
+  - Check: rows ≤ T are bit-identical (`memcmp`).
+- **Python reference** (`python/mmml/features_ref.py`, an independent algorithm):
+  - On the synthetic pytest .evt (2 resets), every column is bit-exact except the log, sqrt, sin and cos columns, which are within 1e-9 relative.
+  - For the real-day 1-hour result, see the report.
+- The full suite passes: `.\build.bat all` and pytest.
+- **Real-data reference match.** ETHUSDT 2025-02-01, 00:00–01:00, 35,992 rows. The slice includes the 00:14:59.97–00:15:00.94 reconnect gap and reset.
+  - Result: all 25 columns are **bit-identical** to the Python reference (max_abs 0, no NaN-pattern mismatch).
+  - Reference run time: 82 s.
+  - Command: `python -m mmml.features_ref data/bin/ETHUSDT_20250201.evt data/features/ETHUSDT_20250201 --hours 1`.
+- **featdump on all 24 days.**
+  - Totals: 20,735,873 rows in 92.0 s wall, 2.2–6.7 s per day. The OS cache was warm for some files, so this is not a benchmark.
+  - Rows: 863,989–863,999 per day.
+  - Gaps: 423 rows were gap-masked, and the largest daily gap total is 10.0 s.
+  - Duplicate-row snapshot blocks: 0.
+
 **M2 tests:**
 - 19 doctest cases with 4,160 assertions, covering snapshots, deletes, best-price scans across bitmap words, recentering, the far fallback and depth queries.
 - Randomized equivalence against the reference book: 1M ops at a narrow window, and 500k ops at the default window.
@@ -278,6 +311,7 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-14 | Crossed-book check in C++ `validate`, not the converter | Rebuild the book in Python | It needs a full book rebuild, which the C++ engine already does at ~100× the speed. |
 | 2026-12-14 | Adopt all audit A1 findings before writing the execution sim and ML code | Fix issues as they come up during M4–M8 | Fixing the design is cheap now. Fixing after test-day results exist would be tuning on the test set. |
 | 2026-12-14 | Validation tuning maximises mean net PnL with a fill floor, not Sharpe | Maximise Sharpe | With negative edge per fill, a strategy can raise its Sharpe just by trading less (audit A1-B6). |
+
 | 2026-12-14 | Sharpe on 1-min mark-to-mid PnL, 365-day annualization; walk-forward with one-shot test days; paired stationary-bootstrap CIs | Daily Sharpe; k-fold CV | 1-min sampling gives enough observations from about 20 test days. k-fold would leak future information in time series. |
 
 ## 14. Timeline
@@ -288,7 +322,8 @@ Known from the design, and to be expanded with evidence:
 | M0 Scaffold | 2026-12-14 | `c83ea82` | Spec, agents, build tooling, venv, site placeholder; this doc added afterwards |
 | M2 L2 book + bench | 2026-12-14 | `3b79b1f` | 0 mismatches on 24 days; ~94M ev/s preliminary; 16× over std::map |
 | M1 Data | 2026-12-14 | `2fb7ea6` | 24 days, 2.66B events; 44 tests; independent row-by-row spot check |
-| F1 Site v1 | 2026-12-14 | (this commit) | Working-paper site, 8 interactive figures (6 canvas 3D/animated), real dataset figures, Pages deploy; results still placeholders |
+| F1 Site v1 | 2026-12-14 | `e1a36d2` | Working-paper site, 8 interactive figures (6 canvas 3D/animated), real dataset figures, Pages deploy; results still placeholders |
+| M6 Features | 2026-12-14 | (this commit) | 25-column featdump, bit-identical to Python reference on a real hour; no-lookahead perturbation test; 20.7M rows over 24 days in 92 s |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:
