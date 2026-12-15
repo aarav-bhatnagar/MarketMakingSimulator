@@ -26,6 +26,14 @@ inline constexpr char kSigMagic[8] = {'M', 'M', 'S', 'I', 'G', '0', '0', '1'};
 inline constexpr std::size_t kSigV1HeaderBytes = 32;
 inline constexpr std::size_t kSigV2HeaderBytes = 128;
 inline constexpr std::size_t kSigRecordBytes = 16;
+inline constexpr std::int64_t kSigDefaultGridUs = 100'000;  // featdump grid (SPEC §6.1)
+
+// Default staleness gate (SPEC §3.2): one grid step plus the model latency. With a live
+// stream a new record becomes visible every grid step, so an older value means a gap.
+[[nodiscard]] constexpr std::int64_t sig_default_max_age_us(std::int64_t model_latency_us,
+                                                            std::int64_t grid_us = kSigDefaultGridUs) noexcept {
+    return grid_us + model_latency_us;
+}
 
 struct SigMeta {
     std::uint32_t version = 0;
@@ -47,8 +55,19 @@ class SigStream {
 public:
     static constexpr std::int64_t kNoTs = INT64_MIN;
 
+    // Backtests (mmsim) must use this overload: it also fails unless the header's date and
+    // symbol equal the day being simulated, so a wrong-day or wrong-symbol file cannot load.
+    bool load(std::span<const std::byte> buf, std::int64_t model_latency_us, std::uint32_t expected_date,
+              std::string_view expected_symbol) {
+        if (!load(buf, model_latency_us)) return false;
+        if (meta_.date != expected_date) return fail_meta(".sig date does not match the simulated day");
+        if (std::string_view(meta_.symbol) != expected_symbol) return fail_meta(".sig symbol does not match");
+        return true;
+    }
+
     // Parses and validates a whole .sig file image; the buffer is not referenced afterwards.
-    // model_latency_us is the latency this consumer applies (>= 0).
+    // model_latency_us is the latency this consumer applies (>= 0). No date/symbol check:
+    // for tools and tests only; backtests use the overload above.
     bool load(std::span<const std::byte> buf, std::int64_t model_latency_us) {
         records_.clear();
         meta_ = SigMeta{};
@@ -118,6 +137,8 @@ public:
     [[nodiscard]] std::int64_t feature_ts() const noexcept { return valid() ? records_[cur_].ts_us : kNoTs; }
     [[nodiscard]] std::int64_t visible_ts() const noexcept { return valid() ? records_[cur_].ts_us + latency_ : kNoTs; }
     // Staleness: age of the information (t - feature_ts) exceeds max_age_us, or no value yet.
+    // fresh(t, sig_default_max_age_us(latency)) is the gate AS+ML must pass before using
+    // value(); otherwise it quotes as plain AS (SPEC §3.2, §6).
     [[nodiscard]] bool stale(std::int64_t t, std::int64_t max_age_us) const noexcept {
         return !valid() || t - records_[cur_].ts_us > max_age_us;
     }
@@ -143,6 +164,12 @@ private:
         records_.clear();
         error_ = msg;
         return false;
+    }
+
+    bool fail_meta(std::string_view msg) noexcept {
+        meta_ = SigMeta{};
+        reset();
+        return fail(msg);
     }
 
     std::vector<SigRecord> records_;
