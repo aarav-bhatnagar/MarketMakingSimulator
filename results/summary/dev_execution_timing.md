@@ -22,3 +22,12 @@ With a 5 bp taker fee the baseline costs about 5.0 bp, so at 30 s the saving is 
 ## Why the market-making strategies lose
 
 Run `20261215T234335Z_diagnose-losses` (`scripts/diagnose_losses.py`). Against the mid and before fees, a BTC fill at 2 bp extra half-spread is worth +2.0 bp about 0.1 s before it happens, -0.5 bp 0.1 s after and -0.9 bp 1 s after: the quote fills when the price jumps through it. Albers et al. (2025, arXiv 2502.18625) report about -0.8 bp at 5 s for real top-of-book orders on the same Binance BTC contract.
+
+**Reaction speed is not the main cause.** Run `20261215T234438Z_reaction-speed` (`scripts/reaction_speed_study.py`, 32 runs of plain AS, 2025-02-01 and 2025-03-01). Net per unit traded in bp, both symbols and days together:
+
+| Extra half-spread | 100 ms decisions, 5 ms latency | 10 ms, 5 ms | 10 ms, 1 ms |
+|---|---|---|---|
+| 1 bp | -2.82 | -2.71 | -2.63 |
+| 2 bp | -2.86 | -2.64 | -2.55 |
+
+Adverse selection after 1 s hardly changes; the small gain is in the spread earned. It is not uniform: for BTC on 2025-02-01 at 2 bp the faster settings lose more per unit.
