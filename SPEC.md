@@ -107,12 +107,29 @@ The converter is written with **pyarrow** (not polars). It spills to disk and do
 
 ### 3.2 Signal stream `.sig`
 
+Version 2 (current; written by `python/mmml/ml/sigio.py`, read by `mmsim::SigStream` in `cpp/include/mmsim/sig_stream.hpp`). Little-endian. The first 32 bytes are the v1 header unchanged.
+
 ```
-Header (32 bytes): char[8] "MMSIG001", uint32 version, uint32 date, char[16] symbol
-Record (16 bytes): int64 ts_us (local time of the feature snapshot), float32 value, uint32 reserved
+Header (128 bytes)
+  char[8]   magic            = "MMSIG001"
+  uint32    version          = 2
+  uint32    date             = YYYYMMDD
+  char[16]  symbol           (NUL-padded)
+  int64     horizon_us       label horizon of the model
+  int64     model_latency_us producer's nominal latency (provenance only)
+  uint64    n_records        must equal (file_size - 128) / 16
+  char[32]  model_id         (NUL-padded ASCII, e.g. "BTCUSDT_20250601")
+  uint8[32] model_sha256     raw SHA-256 of the serialised model
+  uint8[8]  reserved
+Record (16 bytes) × n_records
+  int64     ts_us            local time T of the feature snapshot (unshifted), non-decreasing, >= 0
+  float32   value            s_hat, predicted forward mid log-return over horizon_us (finite)
+  uint32    reserved
 ```
 
-`mmsim` makes `value` visible at `ts_us + model_latency_us`.
+Version 1 (`mmml.data.evt.write_sig`, still written by `walkforward`, still readable) is the 32-byte header alone. `python -m mmml.ml.sigio from-run RUN_DIR` re-wraps a run's v1 files as v2 with the model metadata, after checking them against the fold hashes.
+
+**Visibility:** `visible_ts = ts_us + model_latency_us`, where the latency is the **consumer's** configured value (so one file serves a whole latency sweep; `mmsim` logs the value it used). `SigStream::advance_to(t)` consumes only records with `visible_ts <= t` (the boundary is inclusive and unit-tested). Writers must never pre-shift `ts_us`, or the latency would be applied twice. Staleness is measured from the feature time: `stale(t, max_age) = !valid || t - ts_us > max_age`.
 
 ## 4. C++ engine (`cpp/`)
 
