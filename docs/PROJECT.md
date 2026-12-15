@@ -512,6 +512,8 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | M9: level index is a paged array over the whole price range | A larger hash table; Fibonacci hashing | Two reads and no probing, whatever the day's price range. Costs 2 MB plus 32 KB per 4,096-tick page in use. |
 | 2026-12-15 | M9: phantom orders are not in the engine's id map; `l3_synth` reaches them by pool reference | Keep every order in the map | Only the synthesiser touches them, always after walking the level, so the map cost cache misses for nothing. The v0 engine still uses ids, so the differential test also checks this shortcut. |
 | 2026-12-15 | M9: cache prefetch through one small header, with a no-op fallback | No prefetch; intrinsics in the engine | A hint cannot change results, and the core still builds with any C++20 compiler. |
+| 2026-12-15 | M10: `export_site.py` writes every published result into one schema with a run ID and a `stage` (development or test). The site build checks each field and refuses unknown ones, a development day labelled as test, and any series finer than 10 minutes | One file format per chart; a check in Python only | One schema lets the final test result appear without new page code, and the page says pending until then. A check in the build also covers files edited by hand. |
+| 2026-12-15 | Development studies are not shown on the site; they stay in this report and `results/summary/` | Results explorer of the AS tuning runs on the Evaluation page | The site is for results worth reporting. The tuning study (`20261215T133048Z_tune-as1`, no eligible setting profitable) is documented in `results/summary/dev_tuning_as.md`. |
 
 ## 14. Timeline
 

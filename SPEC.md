@@ -447,11 +447,11 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
 
 **Data contract:** `python/mmml/export_site.py` writes `site/public/data/`:
 
-- `results.json`
-- `grid.json`
+- `results.json`: parameter grids, AS vs AS+ML comparisons, ablations and bench numbers, each with a run ID, and a `stage` (development or test)
+- `series/<study>_<symbol>.json`: cumulative PnL per setting and day, points at least 10 minutes apart
 - `clips/<id>.json`, containing metadata plus base64 or `.bin` arrays
 
-The schema is defined in `site/src/data/types.ts` and kept in sync with the exporter.
+The schema is defined in `site/src/data/types.ts` and kept in sync with the exporter. The site build (`site/scripts/check-results.mjs`) refuses unknown fields, entries without a run ID, and any series finer than 10 minutes. Development studies are exported only with `--studies`; by default the site shows none of them.
 
 **C — core (M11), the interactive demo.** An Emscripten build of the engine core (matching engine, execution sim and AS strategy) to `mmsim.wasm`, loaded by the site.
 - It runs a bundled 16-minute synthetic market, plus a signal computed from its book by a stated imbalance formula (not a LightGBM output), entirely in the browser.

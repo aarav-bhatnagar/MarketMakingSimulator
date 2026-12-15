@@ -1,7 +1,7 @@
 import { lazy, type ReactNode } from 'react'
 import { Figure, LazyFigure } from '../components/Figure'
 import { Term } from '../components/Glossary'
-import { Pending, Stats } from '../components/Prose'
+import { Stats } from '../components/Prose'
 import { Shell } from '../components/Shell'
 import { KNOWN } from '../data/known'
 import Surface3D from '../figures/Surface3D'
@@ -178,19 +178,8 @@ export function Home() {
         <span id="s7" className="anchor" />
         <span id="notebook" className="anchor" />
         <div className="wrap sec result">
-          <h2 id="results-h">
-            Result <span className="tag">Pending</span>
-          </h2>
-          <div className="result-v">
-            <Pending>[X] → [Y]</Pending>
-            <span>
-              Net <Term k="sharpe">Sharpe ratio</Term> on unseen days, without and with the forecast
-            </span>
-          </div>
-          <p>
-            If the 95% interval on the difference includes zero, the forecast has not been shown to help. Either outcome will be
-            reported.
-          </p>
+          <h2 id="results-h">Status</h2>
+          <p>Strategy development is in progress. No performance result is claimed yet.</p>
         </div>
       </section>
     </Shell>
