@@ -19,6 +19,7 @@
   "tune-as1*": "AS tuning study: extra half-spread, gamma, requote threshold and quote age on d1-d4",
   "ml-first-look*": "AS against AS+ML at matched widths over alpha, on d3 and d4",
   "defensive-ml*": "Signal used only to widen the threatened side (beta), horizons 1 s, 5 s and 30 s, on d3 and d4",
+  "fill-quality*": "Offline ranking of AS fills by predicted net result, horizons 1 to 300 s, trained on earlier dev days, ranked on d3 and d4",
   "bp-check-*": "Check that settings in basis points and in ticks give the same run",
   "signal-validity_*": "Independent recomputation of obi_1 and the label from raw events",
   "as_default_*": "First AS smoke run of M5, 90 minutes including the warm-up, default settings (gamma 0.001, latency 5 ms). Two runs with the same settings; the engine changed in between, hence the different results",
