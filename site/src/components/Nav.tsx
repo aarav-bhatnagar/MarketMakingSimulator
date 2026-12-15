@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { setTheme, useTheme } from '../lib/theme'
 
 export interface TocItem {
   n: string
@@ -15,6 +16,8 @@ const REPO = 'https://github.com/aarav-bhatnagar/MarketMakingSimulator'
  */
 export function Nav({ toc }: { toc: TocItem[] }) {
   const [active, setActive] = useState<string>('')
+  const theme = useTheme()
+  const dark = theme === 'dark'
 
   useEffect(() => {
     const ids = ['abstract', 'contents', ...toc.map((t) => 's' + t.n), 'notebook']
@@ -54,6 +57,19 @@ export function Nav({ toc }: { toc: TocItem[] }) {
             Lab notebook
           </a>
           <a href={REPO}>Code</a>
+          <button
+            type="button"
+            className="theme-toggle"
+            aria-pressed={dark}
+            title={dark ? 'Switch to light theme' : 'Switch to dark theme'}
+            onClick={() => setTheme(dark ? 'light' : 'dark')}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+              <path d="M8 1.5a6.5 6.5 0 0 1 0 13z" fill="currentColor" />
+            </svg>
+            <span>Dark</span>
+          </button>
         </nav>
       </div>
       <nav aria-label="Sections" className={'rail' + (inBody ? ' rail-on' : '')}>

@@ -3,6 +3,7 @@ import { CanvasTip, ViewControls } from '../components/FigureKit'
 import { pointInPoly, useOrbit, useTip, type Tip, type View } from '../lib/orbit'
 import { FONT, line, text, useCanvasFigure } from '../lib/canvas'
 import { prefersReducedMotion } from '../lib/motion'
+import { C, tone, useTheme } from '../lib/theme'
 
 // Port of ImbalanceSurface3D.dc.html: an ILLUSTRATIVE partial-dependence
 // surface (hypothesis, not model output) of the predicted next-second mid move
@@ -12,6 +13,11 @@ import { prefersReducedMotion } from '../lib/motion'
 
 const W = 1100
 const H = 520
+/** Phone layout: the surface, then the inset and key below it. */
+const STACK = [
+  { x: 0, y: 0, w: 840, h: 520 },
+  { x: 840, y: 0, w: 260, h: 420, maxScale: 1.6 },
+]
 const TICK_MS = 90
 const NX = 33
 const NY = 24
@@ -71,7 +77,7 @@ function drawSurface(
   const seg3 = (X1: number, Y1: number, z1: number, X2: number, Y2: number, z2: number) =>
     seg(projX(X1, Y1), projY(X1, Y1, z1), projX(X2, Y2), projY(X2, Y2, z2))
 
-  ctx.fillStyle = '#FDFDFB'
+  ctx.fillStyle = C.paper
   ctx.fillRect(0, 0, W, H)
 
   for (let iy = 0; iy <= NY; iy++) {
@@ -100,7 +106,7 @@ function drawSurface(
   for (const v of [-0.5, 0.5, 1]) seg3(-1, -1, v, 1, -1, v)
   for (const v of [0, 1]) seg3(v, -1, FL, v, -1, 1)
   seg3(-1, -1, FL, 1, -1, FL)
-  ctx.strokeStyle = '#E3E2DC'
+  ctx.strokeStyle = C.rule
   ctx.lineWidth = 0.75
   ctx.stroke()
   ctx.beginPath()
@@ -109,19 +115,19 @@ function drawSurface(
   ctx.lineTo(projX(1, 1), projY(1, 1, FL))
   ctx.lineTo(projX(-1, 1), projY(-1, 1, FL))
   ctx.closePath()
-  ctx.strokeStyle = '#C9C7BF'
+  ctx.strokeStyle = C.axis
   ctx.lineWidth = 1
   ctx.stroke()
 
   const zbX = projX(-1, -1)
   const zbY = projY(-1, -1, FL)
   const ztY = projY(-1, -1, 1)
-  line(ctx, zbX, ztY, zbX, zbY, '#6B6E76', 0.75)
+  line(ctx, zbX, ztY, zbX, zbY, C.muted, 0.75)
   const sgn = (v: number) => (v === 0 ? '0' : (v > 0 ? '+' : '−') + (Math.abs(v) === 1 ? '1' : '.5'))
   for (const v of [1, 0.5, 0, -0.5]) {
     const qy = projY(-1, -1, v)
-    line(ctx, zbX - 5, qy, zbX, qy, '#6B6E76', 0.75)
-    text(ctx, sgn(v), zbX - 9, qy + 4, { size: 12, fill: '#4A4D55', family: FONT.mono, anchor: 'end' })
+    line(ctx, zbX - 5, qy, zbX, qy, C.muted, 0.75)
+    text(ctx, sgn(v), zbX - 9, qy + 4, { size: 12, fill: C.ink3, family: FONT.mono, anchor: 'end' })
   }
 
   // cells, back to front
@@ -193,9 +199,9 @@ function drawSurface(
     const az = Math.abs(z)
     const k = Math.min(1, az / 0.85)
     let fill: string
-    if (az < 0.015) fill = `hsl(48,9%,${Math.max(80, Math.min(95, 91 + sh * 0.3)).toFixed(1)}%)`
-    else if (z > 0) fill = `hsl(216,56%,${Math.max(24, Math.min(95, 91 - k * 52 + sh)).toFixed(1)}%)`
-    else fill = `hsl(12,58%,${Math.max(26, Math.min(95, 91 - k * 48 + sh)).toFixed(1)}%)`
+    if (az < 0.015) fill = tone(48, 9, Math.max(80, Math.min(95, 91 + sh * 0.3)))
+    else if (z > 0) fill = tone(216, 56, Math.max(24, Math.min(95, 91 - k * 52 + sh)))
+    else fill = tone(12, 58, Math.max(26, Math.min(95, 91 - k * 48 + sh)))
 
     ctx.beginPath()
     ctx.moveTo(p1.X, p1.Y)
@@ -230,7 +236,7 @@ function drawSurface(
       ctx.lineTo(p4.X0, p4.Y0)
       ctx.closePath()
       ctx.globalAlpha = 0.42
-      ctx.fillStyle = '#FDFDFB'
+      ctx.fillStyle = C.paper
       ctx.fill()
       ctx.globalAlpha = 1
       ctx.beginPath()
@@ -252,7 +258,7 @@ function drawSurface(
         any = true
       }
       if (any) {
-        ctx.strokeStyle = '#9A9CA3'
+        ctx.strokeStyle = C.neutral
         ctx.lineWidth = 0.5
         ctx.stroke()
       }
@@ -263,7 +269,7 @@ function drawSurface(
     if (anyC) {
       ctx.beginPath()
       for (const lv of LEVELS) contour(lv)
-      ctx.strokeStyle = z > 0 ? 'hsl(216,56%,30%)' : 'hsl(12,58%,32%)'
+      ctx.strokeStyle = z > 0 ? tone(216, 56, 30) : tone(12, 58, 32)
       ctx.globalAlpha = 0.85
       ctx.lineWidth = 0.7
       ctx.stroke()
@@ -272,7 +278,7 @@ function drawSurface(
     if (has(0)) {
       ctx.beginPath()
       contour(0)
-      ctx.strokeStyle = '#16181D'
+      ctx.strokeStyle = C.ink
       ctx.lineWidth = 1
       ctx.setLineDash([3, 2.5])
       ctx.stroke()
@@ -283,7 +289,7 @@ function drawSurface(
       const xb = -1 + (2 * (ix + 1)) / NX
       ctx.beginPath()
       seg3(xa, sliceY, f(xa, sliceS), xb, sliceY, f(xb, sliceS))
-      ctx.strokeStyle = '#16181D'
+      ctx.strokeStyle = C.ink
       ctx.lineWidth = 1.6
       ctx.lineCap = 'round'
       ctx.stroke()
@@ -312,27 +318,32 @@ function drawSurface(
 
   // floor ticks
   for (const v of [-1, -0.5, 0, 0.5, 1]) {
-    line(ctx, projX(v, 1), projY(v, 1, FL), projX(v, 1.05), projY(v, 1.05, FL), '#6B6E76', 0.75)
-    text(ctx, sgn(v), projX(v, 1.16), projY(v, 1.16, FL) + 5, { size: 12, fill: '#4A4D55', family: FONT.mono, anchor: 'middle' })
+    line(ctx, projX(v, 1), projY(v, 1, FL), projX(v, 1.05), projY(v, 1.05, FL), C.muted, 0.75)
+    text(ctx, sgn(v), projX(v, 1.16), projY(v, 1.16, FL) + 5, { size: 12, fill: C.ink3, family: FONT.mono, anchor: 'middle' })
   }
   for (const sv of [1, 2, 4, 6, 8]) {
     const Y = yOf(sv)
-    line(ctx, projX(-1, Y), projY(-1, Y, FL), projX(-1.05, Y), projY(-1.05, Y, FL), '#6B6E76', 0.75)
-    text(ctx, String(sv), projX(-1.11, Y), projY(-1.11, Y, FL) + 5, { size: 12, fill: '#4A4D55', family: FONT.mono, anchor: 'middle' })
+    line(ctx, projX(-1, Y), projY(-1, Y, FL), projX(-1.05, Y), projY(-1.05, Y, FL), C.muted, 0.75)
+    text(ctx, String(sv), projX(-1.11, Y), projY(-1.11, Y, FL) + 5, { size: 12, fill: C.ink3, family: FONT.mono, anchor: 'middle' })
   }
-  const lab = { size: 13, fill: '#16181D', family: FONT.mono }
+  const lab = { size: 13, fill: C.ink, family: FONT.mono }
   text(ctx, 'OBI₁', projX(0.25, 1.3), projY(0.25, 1.3, FL) + 5, { ...lab, anchor: 'middle' })
-  text(ctx, 'SPREAD (TICKS)', projX(-1.16, yOf(5)) - 4, projY(-1.16, yOf(5), FL) + 22, { ...lab, anchor: 'end' })
+  text(ctx, 'SPREAD (TICKS)', projX(-1.16, yOf(5)) - 4, projY(-1.16, yOf(5), FL) + 22, { ...lab, anchor: 'end', short: 'SPREAD' })
   text(ctx, 'PREDICTED Δmid', zbX - 40, ztY - 30, lab)
-  text(ctx, 'normalised units', zbX - 40, ztY - 15, { size: 11, fill: '#6B6E76', family: FONT.mono })
+  text(ctx, 'normalised units', zbX - 40, ztY - 15, { size: 11, fill: C.muted, family: FONT.mono, minor: true })
 
   // inset: section at the current spread
-  const small = { size: 12, fill: '#4A4D55' }
-  text(ctx, 'SECTION AT SPREAD = ' + sliceS.toFixed(1) + ' TICKS', 852, 34, { size: 12, fill: '#6B6E76', ls: 0.06 })
-  line(ctx, 852, 46, 1076, 46, '#E3E2DC', 1)
-  line(ctx, 852, 166, 1076, 166, '#E3E2DC', 1)
-  line(ctx, 852, 106, 1076, 106, '#C9C7BF', 0.75, [2, 3])
-  line(ctx, 964, 50, 964, 162, '#E3E2DC', 0.75)
+  const small = { size: 12, fill: C.ink3 }
+  text(ctx, 'SECTION AT SPREAD = ' + sliceS.toFixed(1) + ' TICKS', 852, 34, {
+    size: 12,
+    fill: C.muted,
+    ls: 0.06,
+    short: 'SPREAD = ' + sliceS.toFixed(1) + ' TICKS',
+  })
+  line(ctx, 852, 46, 1076, 46, C.rule, 1)
+  line(ctx, 852, 166, 1076, 166, C.rule, 1)
+  line(ctx, 852, 106, 1076, 106, C.axis, 0.75, [2, 3])
+  line(ctx, 964, 50, 964, 162, C.rule, 0.75)
   const IX0 = 856
   const IX1 = 1072
   const IYm = 106
@@ -352,52 +363,54 @@ function drawSurface(
     ctx.stroke()
     ctx.setLineDash([])
   }
-  curve(1, '#6B6E76', 0.75, [4, 3])
-  curve(8, '#6B6E76', 0.75, [1, 3])
-  curve(sliceS, '#16181D', 1.6, null)
+  curve(1, C.muted, 0.75, [4, 3])
+  curve(8, C.muted, 0.75, [1, 3])
+  curve(sliceS, C.ink, 1.6, null)
   const dotObi = Math.sin(t * 0.05)
   const dz = f(dotObi, sliceS)
   ctx.beginPath()
   ctx.arc(IX0 + ((IX1 - IX0) * (dotObi + 1)) / 2, IYm - dz * IH, 3.5, 0, Math.PI * 2)
-  ctx.fillStyle = dz >= 0 ? '#1F4E99' : '#B4442C'
+  ctx.fillStyle = dz >= 0 ? C.bid : C.ask
   ctx.fill()
   text(ctx, '−1', 852, 184, { ...small, family: FONT.mono })
   text(ctx, 'OBI₁', 964, 184, { ...small, family: FONT.mono, anchor: 'middle' })
   text(ctx, '+1', 1076, 184, { ...small, family: FONT.mono, anchor: 'end' })
-  line(ctx, 852, 206, 874, 206, '#6B6E76', 0.75, [4, 3])
-  text(ctx, 'spread 1 tick', 880, 210, small)
-  line(ctx, 970, 206, 992, 206, '#6B6E76', 0.75, [1, 3])
+  line(ctx, 852, 206, 874, 206, C.muted, 0.75, [4, 3])
+  text(ctx, 'spread 1 tick', 880, 210, { ...small, short: '1 tick' })
+  line(ctx, 970, 206, 992, 206, C.muted, 0.75, [1, 3])
   text(ctx, '8 ticks', 998, 210, small)
 
   // key
-  text(ctx, 'KEY', 852, 262, { size: 12, fill: '#6B6E76', ls: 0.06 })
-  line(ctx, 852, 272, 1076, 272, '#E3E2DC', 1)
-  const keys = ['hsl(12,58%,44%)', 'hsl(12,58%,76%)', 'hsl(48,9%,91%)', 'hsl(216,56%,76%)', 'hsl(216,56%,40%)']
+  text(ctx, 'KEY', 852, 262, { size: 12, fill: C.muted, ls: 0.06 })
+  line(ctx, 852, 272, 1076, 272, C.rule, 1)
+  const keys = [tone(12, 58, 44), tone(12, 58, 76), tone(48, 9, 91), tone(216, 56, 76), tone(216, 56, 40)]
   keys.forEach((k, i) => {
     ctx.fillStyle = k
     ctx.fillRect(852 + 22 * i, 286, 22, 12)
   })
   text(ctx, 'fall', 852, 316, small)
   text(ctx, 'rise', 962, 316, { ...small, anchor: 'end' })
-  line(ctx, 852, 338, 874, 338, '#16181D', 1, [3, 2.5])
+  line(ctx, 852, 338, 874, 338, C.ink, 1, [3, 2.5])
   text(ctx, 'zero contour', 882, 342, small)
-  line(ctx, 852, 362, 874, 362, '#16181D', 1.6)
-  text(ctx, 'moving section (inset above)', 882, 366, small)
-  line(ctx, 852, 386, 874, 386, '#9A9CA3', 0.75)
-  text(ctx, 'zero plane, where it lies above', 882, 390, small)
-  text(ctx, 'the surface', 882, 406, small)
+  line(ctx, 852, 362, 874, 362, C.ink, 1.6)
+  text(ctx, 'moving section (inset above)', 882, 366, { ...small, short: 'moving section' })
+  line(ctx, 852, 386, 874, 386, C.neutral, 0.75)
+  text(ctx, 'zero plane, where it lies above', 882, 390, { ...small, short: 'zero plane (above)' })
+  text(ctx, 'the surface', 882, 406, { ...small, minor: true })
 }
 
 export default function ImbalanceSurface3D() {
+  useTheme()
   const [target, setTarget] = useState<0 | 1>(1)
   const [still, setStill] = useState(() => prefersReducedMotion())
   const [pinS, setPinS] = useState<number | null>(null)
   const morph = useRef({ m: 1, last: 0 })
   const { tip, offer } = useTip()
   const orbitRef = useRef<ReturnType<typeof useOrbit> | null>(null)
-  const { canvasRef, repaint } = useCanvasFigure({
+  const { canvasRef, repaint, toLogical, toPercent } = useCanvasFigure({
     width: W,
     height: H,
+    stack: { width: 840, panels: STACK },
     running: !still,
     draw: (ctx, ms) => {
       const st = morph.current
@@ -412,7 +425,7 @@ export default function ImbalanceSurface3D() {
       drawSurface(ctx, ms / TICK_MS, st.m, o ? o.view.current : { yaw: 0, pitch: 0, zoom: 1 }, o?.hover.current ?? null, offer, pinS)
     },
   })
-  const orbit = useOrbit(canvasRef, { width: W, onChange: () => repaint(), yawRange: [-1.4, 1.4] })
+  const orbit = useOrbit(canvasRef, { width: W, onChange: () => repaint(), yawRange: [-1.4, 1.4], toLogical })
   useLayoutEffect(() => {
     orbitRef.current = orbit
   })
@@ -444,12 +457,11 @@ export default function ImbalanceSurface3D() {
           ref={canvasRef}
           className="fig-canvas fig-orbit"
           tabIndex={0}
-          style={{ aspectRatio: `${W} / ${H}` }}
           role="img"
           aria-roledescription="interactive 3-D chart"
           aria-label={aria + ' Drag or use the arrow keys to rotate.'}
         />
-        <CanvasTip tip={tip} width={W} height={H} />
+        <CanvasTip tip={tip} width={W} height={H} toPercent={toPercent} />
       </div>
       <div className="ctl-row">
         <label htmlFor="imb-spread" className="ctl-label">

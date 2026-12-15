@@ -4,8 +4,19 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#FDFDFB" />
+    <script>
+      // Theme before first paint: stored choice (Nav toggle), else the system preference.
+      ;(function () {
+        var t = null
+        try {
+          t = localStorage.getItem('mmsim-theme')
+        } catch (e) {}
+        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        document.documentElement.setAttribute('data-theme', t)
+      })()
+    </script>
     <meta
       name="description"
       content="Working paper: order-book signals (LightGBM) for Avellaneda–Stoikov market making, evaluated walk-forward in an event-driven C++ simulator on real Binance BTC and ETH data."

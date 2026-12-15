@@ -3,6 +3,7 @@ import { CanvasTip, ViewControls } from '../components/FigureKit'
 import { FONT, text, useCanvasFigure } from '../lib/canvas'
 import { useReducedMotion } from '../lib/motion'
 import { pointInPoly, useOrbit, type Tip, type View, useTip } from '../lib/orbit'
+import { C, tone, useTheme } from '../lib/theme'
 
 // Port of Surface3D.dc.html: a hand-rolled rotating 3-D surface of order-book
 // depth (painter's algorithm over a 34 x 26 quad mesh). Illustrative shape,
@@ -23,17 +24,6 @@ interface Pt {
   side: number
 }
 
-const colorCache = new Map<string, string>()
-const hsl = (h: number, s: number, l: number) => {
-  const k = h * 1000 + l
-  const key = String(k) + s
-  let c = colorCache.get(key)
-  if (!c) {
-    c = `hsl(${h},${s}%,${l}%)`
-    colorCache.set(key, c)
-  }
-  return c
-}
 
 // Reused buffers: (NX+1)*(NY+1) points, NX*NY quads.
 const pts: Pt[] = Array.from({ length: (NX + 1) * (NY + 1) }, () => ({ X: 0, Y: 0, z: 0, yr: 0, side: 0 }))
@@ -45,13 +35,12 @@ const quadPts = new Float64Array(8)
 function drawSurface(
   ctx: CanvasRenderingContext2D,
   t: number,
-  dark: boolean,
   v: View,
   hover: { x: number; y: number } | null,
   offer: (t: Tip | null) => void,
 ) {
-  const bg = dark ? '#07090C' : '#FDFDFB'
-  const ink = dark ? '#7F8A99' : '#6B6E76'
+  const bg = C.paper
+  const ink = C.muted
   ctx.fillStyle = bg
   ctx.fillRect(0, 0, W, H)
 
@@ -112,9 +101,8 @@ function drawSurface(
     const side = p1.side + p2.side + p3.side + p4.side >= 2 ? 1 : 0
     const k = Math.min(1, z / 0.55)
     let f: string
-    if (z < 0.004) f = dark ? '#151A22' : '#ECEBE6'
-    else if (dark) f = side ? hsl(32, 88, Math.round(16 + k * 50)) : hsl(205, 80, Math.round(16 + k * 50))
-    else f = side ? hsl(12, 58, Math.round(90 - k * 48)) : hsl(216, 56, Math.round(90 - k * 52))
+    if (z < 0.004) f = C.grid
+    else f = side ? tone(12, 58, Math.round(90 - k * 48)) : tone(216, 56, Math.round(90 - k * 52))
     ctx.beginPath()
     ctx.moveTo(p1.X, p1.Y)
     ctx.lineTo(p2.X, p2.Y)
@@ -169,10 +157,10 @@ function drawSurface(
   text(ctx, 'DEPTH ↑', 24, 28, lbl)
 }
 
-export default function Surface3D({ theme = 'light' }: { theme?: 'light' | 'dark' }) {
+export default function Surface3D() {
+  useTheme()
   const reduced = useReducedMotion()
   const [paused, setPaused] = useState(false)
-  const dark = theme === 'dark'
   const wrap = useRef<HTMLDivElement>(null)
   const { tip, offer } = useTip()
   const orbitRef = useRef<ReturnType<typeof useOrbit> | null>(null)
@@ -182,7 +170,7 @@ export default function Surface3D({ theme = 'light' }: { theme?: 'light' | 'dark
     running: !reduced && !paused,
     draw: (ctx, ms) => {
       const o = orbitRef.current
-      drawSurface(ctx, ms / TICK_MS, dark, o ? o.view.current : { yaw: 0, pitch: 0, zoom: 1 }, o?.hover.current ?? null, offer)
+      drawSurface(ctx, ms / TICK_MS, o ? o.view.current : { yaw: 0, pitch: 0, zoom: 1 }, o?.hover.current ?? null, offer)
     },
   })
   const orbit = useOrbit(canvasRef, { width: W, onChange: () => repaint(), yawRange: [-1.6, 1.6] })
@@ -190,7 +178,7 @@ export default function Surface3D({ theme = 'light' }: { theme?: 'light' | 'dark
     orbitRef.current = orbit
   })
   return (
-    <div ref={wrap} className="fig-surface" style={{ background: dark ? '#07090C' : '#FDFDFB' }}>
+    <div ref={wrap} className="fig-surface" style={{ background: C.paper }}>
       <div className="fig-stage">
         <canvas
           ref={canvasRef}

@@ -83,14 +83,9 @@ export function Pending({ children, until }: { children: ReactNode; until: strin
   )
 }
 
-/** Plain-English lead-in at the top of a section: no jargon, 2-3 sentences. */
+/** Lede at the top of a section: no jargon, 2-3 sentences, set as body prose. */
 export function LeadIn({ children }: { children: ReactNode }) {
-  return (
-    <div className="lead-in">
-      <span className="lead-in-k">In plain English</span>
-      <p>{children}</p>
-    </div>
-  )
+  return <p className="lede">{children}</p>
 }
 
 /** Collapsible box with the rigorous detail, closed by default. */

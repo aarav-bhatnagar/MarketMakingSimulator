@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
-import { FONT, line, polyPath, text, useCanvasFigure } from '../lib/canvas'
+import { FONT, fitSize, flowLegend, isNarrow, line, polyPath, text, useCanvasFigure } from '../lib/canvas'
 import { prefersReducedMotion, useInView, useTicker } from '../lib/motion'
+import { C, tone, useTheme } from '../lib/theme'
 
 // Port of BootstrapAnimation.dc.html: a stationary block bootstrap of the
 // Sharpe ratio on 240 synthetic, autocorrelated 1-minute PnL values (4 days x
@@ -10,6 +11,12 @@ import { prefersReducedMotion, useInView, useTicker } from '../lib/motion'
 
 const W = 1100
 const H = 482
+/** Phone layout: series and resample strip, then the dot plot, then the legend. */
+const STACK = [
+  { x: 0, y: 0, w: 740, h: 452 },
+  { x: 740, y: 0, w: 360, h: 430, maxScale: 1.5 },
+  { x: 0, y: 452, w: 740, h: 150 },
+]
 
 interface Block {
   s: number
@@ -184,44 +191,54 @@ function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
   const bwB = pitchB * 0.72
   const zT = 135
   const zB = 325
-  const posF = 'hsl(216,56%,56%)'
-  const negF = '#8E9098'
+  const posF = tone(216, 56, 56)
+  const negF = C.neutralD
   const bar = (x: number, w: number, z: number, v: number, hi: boolean) => {
     const h = Math.max(0.6, Math.abs(v) * S.amp)
-    ctx.fillStyle = hi ? (v >= 0 ? '#1F4E99' : '#4A4D55') : v >= 0 ? posF : negF
+    ctx.fillStyle = hi ? (v >= 0 ? C.bid : C.ink3) : v >= 0 ? posF : negF
     ctx.fillRect(x, v >= 0 ? z - h : z, w, h)
   }
 
-  ctx.fillStyle = '#FDFDFB'
-  ctx.fillRect(0, 0, W, H)
-  text(ctx, 'STATIONARY BLOCK BOOTSTRAP OF THE SHARPE RATIO', 40, 26, { size: 12.5, fill: '#6B6E76', weight: 600, ls: 0.06 })
-  text(ctx, 'resamples: ' + fr.done + ' of 200 shown (real analysis: 10,000)', 1060, 26, {
-    size: 13,
-    fill: '#16181D',
-    family: mono,
-    anchor: 'end',
+  const narrow = isNarrow()
+  ctx.fillStyle = C.paper
+  ctx.fillRect(0, 0, W, narrow ? H + 140 : H)
+  text(ctx, 'STATIONARY BLOCK BOOTSTRAP OF THE SHARPE RATIO', 40, 26, {
+    size: 12.5,
+    fill: C.muted,
+    weight: 600,
+    ls: 0.06,
+    short: 'BLOCK BOOTSTRAP OF THE SHARPE RATIO',
   })
-  line(ctx, 40, 38, 1060, 38, '#E3E2DC', 1)
-  text(ctx, 'OBSERVED · 1-MINUTE NET PNL · 4 TEST DAYS', 40, 60, { size: 12, fill: '#6B6E76', ls: 0.06 })
-  for (let d = 0; d < 4; d++) text(ctx, 'TEST DAY ' + (d + 1), xT(d * S.M), 80, { size: 11, fill: '#6B6E76', family: mono })
+  if (narrow) text(ctx, 'resamples: ' + fr.done + ' / 200', 780, 26, { size: 13, fill: C.ink, family: mono })
+  else
+    text(ctx, 'resamples: ' + fr.done + ' of 200 shown (real analysis: 10,000)', 1060, 26, {
+      size: 13,
+      fill: C.ink,
+      family: mono,
+      anchor: 'end',
+    })
+  line(ctx, 40, 38, 1060, 38, C.rule, 1)
+  text(ctx, 'OBSERVED · 1-MINUTE NET PNL · 4 TEST DAYS', 40, narrow ? 57 : 60, { size: 12, fill: C.muted, ls: 0.06, short: 'OBSERVED · 1-MIN NET PNL' })
+  for (let d = 0; d < 4; d++)
+    text(ctx, 'TEST DAY ' + (d + 1), xT(d * S.M), narrow ? 83 : 80, { size: 11, fill: C.muted, family: mono, short: 'DAY ' + (d + 1) })
 
   let sx0 = 0
   let sx1 = 0
   if (showB) {
     sx0 = xT(showB.s) - 1
     sx1 = xT(showB.s + showB.L - 1) + bwT + 1
-    ctx.fillStyle = 'hsl(12,58%,93%)'
+    ctx.fillStyle = tone(12, 58, 93)
     ctx.fillRect(sx0, 86, sx1 - sx0, 98)
   }
-  line(ctx, 40, zT, 720, zT, '#C9C7BF', 0.75)
-  text(ctx, '0', 33, zT + 4, { size: 11, fill: '#6B6E76', family: mono, anchor: 'end' })
+  line(ctx, 40, zT, 720, zT, C.axis, 0.75)
+  text(ctx, '0', 33, zT + 4, { size: 11, fill: C.muted, family: mono, anchor: 'end' })
   S.pnl.forEach((v, i) => bar(xT(i), bwT, zT, v, !!showB && i >= showB.s && i < showB.s + showB.L))
   for (const d of [1, 2, 3]) {
     const x = xT(d * S.M) - GAP / 2 - (pitchT - bwT) / 2
-    line(ctx, x, 70, x, 192, '#16181D', 0.75, [2, 3])
+    line(ctx, x, 70, x, 192, C.ink, 0.75, [2, 3])
   }
   ctx.globalAlpha = 0.32
-  ctx.fillStyle = '#B4442C'
+  ctx.fillStyle = C.ask
   for (const b of blocks) if (b !== showB) ctx.fillRect(xT(b.s), 187, xT(b.s + b.L - 1) + bwT - xT(b.s), 3)
   ctx.globalAlpha = 1
 
@@ -229,22 +246,23 @@ function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
   if (showB) {
     const dx0 = xB(showB.dst) - 1
     const dx1 = xB(showB.dst + showB.L - 1) + bwB + 1
-    line(ctx, sx0, 187, sx1, 187, '#B4442C', 1.5)
+    line(ctx, sx0, 187, sx1, 187, C.ask, 1.5)
     polyPath(ctx, [sx0, 190, sx1, 190, dx1, 276, dx0, 276])
     ctx.globalAlpha = 0.07
-    ctx.fillStyle = '#B4442C'
+    ctx.fillStyle = C.ask
     ctx.fill()
     ctx.globalAlpha = 0.7
-    ctx.strokeStyle = '#B4442C'
+    ctx.strokeStyle = C.ask
     ctx.lineWidth = 0.75
     ctx.stroke()
     ctx.globalAlpha = 1
     if (showB.cut) {
       const right = sx1 + 4 + 110 > X1
-      text(ctx, 'cut at day boundary', right ? sx1 - 2 : sx1 + 4, 203, {
+      text(ctx, 'cut at day boundary', right ? sx1 - 2 : sx1 + 4, narrow ? 210 : 203, {
         size: 11,
-        fill: '#B4442C',
+        fill: C.ask,
         anchor: right ? 'end' : 'start',
+        short: 'cut at day end',
       })
     }
     const day = Math.floor(showB.s / S.M) + 1
@@ -257,19 +275,29 @@ function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
 
   // resample strip
   blocks.forEach((b, j) => {
-    ctx.fillStyle = showB === b ? 'hsl(12,58%,93%)' : j % 2 ? '#F4F3EE' : '#FDFDFB'
+    ctx.fillStyle = showB === b ? tone(12, 58, 93) : j % 2 ? C.band : C.paper
     ctx.fillRect(xB(b.dst) - pitchB * 0.14, 278, b.L * pitchB, 94)
   })
-  line(ctx, 40, zB, 720, zB, '#C9C7BF', 0.75, blocks.length ? null : [2, 3])
-  text(ctx, '0', 33, zB + 4, { size: 11, fill: '#6B6E76', family: mono, anchor: 'end' })
+  line(ctx, 40, zB, 720, zB, C.axis, 0.75, blocks.length ? null : [2, 3])
+  text(ctx, '0', 33, zB + 4, { size: 11, fill: C.muted, family: mono, anchor: 'end' })
   const map = new Int32Array(S.N).fill(-1)
   for (const b of blocks) for (let j = 0; j < b.L; j++) map[b.dst + j] = b.s + j
   for (let i = 0; i < S.N; i++)
     if (map[i] >= 0) bar(xB(i), bwB, zB, S.pnl[map[i]], !!showB && i >= showB.dst && i < showB.dst + showB.L)
-  text(ctx, 'RESAMPLE ' + (fr.r + 1) + ' · 240 MIN · BLOCKS COPIED LEFT TO RIGHT', 40, 394, { size: 12, fill: '#6B6E76', ls: 0.06 })
-  text(ctx, status, 40, 414, { size: 12, fill: '#3D4048', family: mono })
+  text(ctx, 'RESAMPLE ' + (fr.r + 1) + ' · 240 MIN · BLOCKS COPIED LEFT TO RIGHT', 40, 394, {
+    size: 12,
+    fill: C.muted,
+    ls: 0.06,
+    short: 'RESAMPLE ' + (fr.r + 1) + ' · 240 MIN',
+  })
+  text(ctx, status, 40, narrow ? 420 : 414, { size: 12, fill: C.ink2, family: mono })
   if (fr.done > fr.r && fr.b > 0)
-    text(ctx, 'Sharpe of this resample: ' + f3(res.sh), 720, 414, { size: 12, fill: '#16181D', family: mono, anchor: 'end' })
+    text(ctx, 'Sharpe of this resample: ' + f3(res.sh), narrow ? 40 : 720, narrow ? 446 : 414, {
+      size: 12,
+      fill: C.ink,
+      family: mono,
+      anchor: narrow ? 'start' : 'end',
+    })
 
   // histogram (dot plot)
   const HX0 = 780
@@ -280,45 +308,50 @@ function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
   const dy = Math.min(binPx, 240 / S.maxCount)
   const rad = Math.max(1.5, Math.min(binPx, dy) / 2 - 0.7)
   const ci = fr.ci !== undefined
-  text(ctx, 'RESAMPLED SHARPE RATIOS', 780, 60, { size: 12, fill: '#6B6E76', ls: 0.06 })
+  text(ctx, 'RESAMPLED SHARPE RATIOS', 780, 60, { size: 12, fill: C.muted, ls: 0.06 })
   for (let k = 0; k < fr.done; k++) {
     const sh = S.res[k].sh
     const inside = sh >= S.ciLo && sh <= S.ciHi
     ctx.beginPath()
     ctx.arc(HX0 + (S.bin[k] + 0.5) * binPx, base - (S.stackIdx[k] + 0.5) * dy, rad, 0, Math.PI * 2)
-    ctx.fillStyle = k === fr.done - 1 && !ci ? '#B4442C' : ci && !inside ? '#B9BBC0' : 'hsl(216,56%,56%)'
+    ctx.fillStyle = k === fr.done - 1 && !ci ? C.ask : ci && !inside ? C.neutralL : tone(216, 56, 56)
     ctx.fill()
   }
-  line(ctx, 780, 376, 1060, 376, '#16181D', 1)
+  line(ctx, 780, 376, 1060, 376, C.ink, 1)
   const dec = Math.min(3, (String(S.step).split('.')[1] || '').length)
   for (let v = Math.ceil(S.lo / S.step) * S.step; v <= S.hi + 1e-9; v += S.step) {
     const t = Math.abs(v) < 1e-9 ? '0' : (v < 0 ? '−' : '') + Math.abs(v).toFixed(dec)
-    line(ctx, sx(v), 376, sx(v), 381, '#16181D', 1)
-    text(ctx, t, sx(v), 395, { size: 11, fill: '#4A4D55', family: mono, anchor: 'middle' })
+    line(ctx, sx(v), 376, sx(v), 381, C.ink, 1)
+    text(ctx, t, sx(v), 395, { size: 11, fill: C.ink3, family: mono, anchor: 'middle' })
   }
-  text(ctx, 'mean ÷ sd of 1-min PnL (not annualised)', 920, 414, { size: 11.5, fill: '#6B6E76', anchor: 'middle' })
+  text(ctx, 'mean ÷ sd of 1-min PnL (not annualised)', 920, 414, {
+    size: 11.5,
+    fill: C.muted,
+    anchor: 'middle',
+    short: 'mean ÷ sd, 1-min PnL',
+  })
   const ox = sx(S.obs)
   const otxt = 'observed ' + f3(S.obs)
-  const ow = otxt.length * 6.7
-  line(ctx, ox, 112, ox, 376, '#16181D', 1)
+  const ow = otxt.length * 6.7 * (fitSize(11) / 11)
+  line(ctx, ox, 112, ox, 376, C.ink, 1)
   text(ctx, otxt, Math.max(HX0 + ow / 2, Math.min(HX1 - ow / 2, ox)), 106, {
     size: 11,
-    fill: '#16181D',
+    fill: C.ink,
     family: mono,
     anchor: 'middle',
   })
   if (ci) {
     const ciT = '95% CI [' + f3(S.ciLo) + ', ' + f3(S.ciHi) + ']'
-    const cw = ciT.length * 7
+    const cw = ciT.length * 7 * (fitSize(11.5) / 11.5)
     const x1 = sx(S.ciLo)
     const x2 = sx(S.ciHi)
     ctx.globalAlpha = Math.min(1, (fr.ci! + 1) / 10)
-    line(ctx, x1, 88, x1, 376, '#B4442C', 1.25, [4, 3])
-    line(ctx, x2, 88, x2, 376, '#B4442C', 1.25, [4, 3])
-    line(ctx, x1, 88, x2, 88, '#B4442C', 1.25)
+    line(ctx, x1, 88, x1, 376, C.ask, 1.25, [4, 3])
+    line(ctx, x2, 88, x2, 376, C.ask, 1.25, [4, 3])
+    line(ctx, x1, 88, x2, 88, C.ask, 1.25)
     text(ctx, ciT, Math.max(HX0 + cw / 2, Math.min(HX1 - cw / 2, (x1 + x2) / 2)), 80, {
       size: 11.5,
-      fill: '#B4442C',
+      fill: C.ask,
       family: mono,
       anchor: 'middle',
     })
@@ -326,36 +359,69 @@ function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
   }
 
   // legend
-  line(ctx, 40, 430, 1060, 430, '#E3E2DC', 1)
-  const lg = { size: 12, fill: '#3D4048' }
-  ctx.fillStyle = 'hsl(216,56%,56%)'
+  if (narrow) {
+    const sq = (col: string, w = 8) => (x: number, y: number) => {
+      ctx.fillStyle = col
+      ctx.fillRect(x, y - 6, w, 12)
+    }
+    const yEnd = flowLegend(
+      ctx,
+      [
+        { w: 8, mark: sq(tone(216, 56, 56)), label: 'gain minute' },
+        { w: 8, mark: sq(C.neutralD), label: 'loss minute' },
+        {
+          w: 14,
+          mark: (x, y) => {
+            sq(tone(12, 58, 93), 14)(x, y)
+            ctx.strokeStyle = C.ask
+            ctx.lineWidth = 0.75
+            ctx.strokeRect(x, y - 6, 14, 12)
+          },
+          label: 'block copied (mean ' + S.meanL + ' min)',
+        },
+        { w: 2, mark: (x, y) => line(ctx, x + 1, y - 8, x + 1, y + 8, C.ink, 0.75, [2, 3]), label: 'day boundary' },
+        { w: 2, mark: (x, y) => line(ctx, x + 1, y - 8, x + 1, y + 8, C.ink, 1), label: 'observed Sharpe' },
+        { w: 2, mark: (x, y) => line(ctx, x + 1, y - 8, x + 1, y + 8, C.ask, 1.25, [4, 3]), label: '2.5th / 97.5th pct' },
+      ],
+      40,
+      480,
+      720,
+      { size: 12, fill: C.ink2 },
+    )
+    text(ctx, 'Illustrative synthetic data (real run: 10,000 resamples)', 40, yEnd + fitSize(12) * 1.6, { size: 12, fill: C.ink3 })
+    return
+  }
+  line(ctx, 40, 430, 1060, 430, C.rule, 1)
+  const lg = { size: 12, fill: C.ink2 }
+  ctx.fillStyle = tone(216, 56, 56)
   ctx.fillRect(40, 441, 8, 10)
   text(ctx, 'gain minute', 54, 450, lg)
-  ctx.fillStyle = '#8E9098'
+  ctx.fillStyle = C.neutralD
   ctx.fillRect(136, 441, 8, 10)
   text(ctx, 'loss minute', 150, 450, lg)
-  ctx.fillStyle = 'hsl(12,58%,93%)'
+  ctx.fillStyle = tone(12, 58, 93)
   ctx.fillRect(228, 441, 14, 10)
-  ctx.strokeStyle = '#B4442C'
+  ctx.strokeStyle = C.ask
   ctx.lineWidth = 0.75
   ctx.strokeRect(228, 441, 14, 10)
   text(ctx, 'block being copied (geometric length, mean ' + S.meanL + ' min here)', 248, 450, lg)
-  line(ctx, 604, 440, 604, 452, '#16181D', 0.75, [2, 3])
+  line(ctx, 604, 440, 604, 452, C.ink, 0.75, [2, 3])
   text(ctx, 'day boundary', 612, 450, lg)
-  line(ctx, 708, 440, 708, 452, '#16181D', 1)
+  line(ctx, 708, 440, 708, 452, C.ink, 1)
   text(ctx, 'observed Sharpe', 716, 450, lg)
-  line(ctx, 828, 440, 828, 452, '#B4442C', 1.25, [4, 3])
+  line(ctx, 828, 440, 828, 452, C.ask, 1.25, [4, 3])
   text(ctx, '2.5th / 97.5th percentile', 836, 450, lg)
   text(
     ctx,
     'Illustrative data; the real analysis uses 10,000 resamples and paired indices for ΔSharpe. Days are shortened to 60 synthetic minutes here.',
     40,
     473,
-    { size: 12, fill: '#4A4D55' },
+    { size: 12, fill: C.ink3 },
   )
 }
 
 export default function BootstrapAnimation() {
+  useTheme()
   const [li, setLi] = useState(3) // mean block length 10 min
   const [seed, setSeed] = useState(0)
   const S = sim(BLOCKS[li], seed)
@@ -369,7 +435,13 @@ export default function BootstrapAnimation() {
   const onTick = useCallback((n: number) => setSt((p) => ({ ...p, f: p.f + n })), [setSt])
   useTicker(st.playing && inView, 80, onTick)
   const f = st.f % nFrames
-  const { canvasRef } = useCanvasFigure({ width: W, height: H, running: false, draw: (ctx) => drawBoot(ctx, S, f) })
+  const { canvasRef } = useCanvasFigure({
+    width: W,
+    height: H,
+    running: false,
+    draw: (ctx) => drawBoot(ctx, S, f),
+    stack: { width: 740, panels: STACK },
+  })
   const fr = S.frames[f]
   const phaseText =
     fr.ci !== undefined
@@ -388,7 +460,6 @@ export default function BootstrapAnimation() {
         <canvas
           ref={canvasRef}
           className="fig-canvas"
-          style={{ aspectRatio: `${W} / ${H}` }}
           role="img"
           aria-label={`Animated illustration of the stationary block bootstrap on illustrative data. Top: a synthetic, autocorrelated 1-minute PnL series over four test days separated by day boundaries. Random blocks of geometric length (mean ${S.meanL} minutes), never crossing a day boundary, are highlighted and copied in order into a resample strip below. Each finished resample adds one dot to a histogram of resampled Sharpe ratios on the right; after 200 resamples the 2.5th and 97.5th percentiles are marked as a 95 percent confidence interval from ${f3(S.ciLo)} to ${f3(S.ciHi)}.`}
         />

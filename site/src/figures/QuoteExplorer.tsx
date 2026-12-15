@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { MIN_TEXT_CSS_PX, useElementWidth } from '../lib/canvas'
 import { useInView, useReducedMotion, useTicker } from '../lib/motion'
+import { C, tone, useTheme } from '../lib/theme'
 
 // Port of QuoteExplorer.dc.html: interactive explainer of the AS reservation
 // price r, the forecast shift r' = r + alpha*s_hat*s, and the quotes r' -/+ delta/2 on
@@ -89,6 +91,7 @@ const fx = (v: number, n: number) => v.toFixed(n)
 const sg = (v: number, n: number) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(n)
 
 export default function QuoteExplorer() {
+  useTheme()
   const reduced = useReducedMotion()
   const [st, setSt] = useState<Params>(INIT)
   const tg = useMemo(() => targets(st), [st])
@@ -106,6 +109,7 @@ export default function QuoteExplorer() {
   }, [tg])
 
   const root = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<HTMLDivElement>(null)
   const inView = useInView(root)
   const onTick = useCallback((steps: number) => {
     setAnim((s) => {
@@ -122,6 +126,10 @@ export default function QuoteExplorer() {
   useTicker(inView && !reduced, 70, onTick)
 
   // Reduced motion: no easing, no breathing; lines sit on their targets.
+  // Phone: raise SVG text to >= MIN_TEXT_CSS_PX on screen, thin the ladder labels.
+  const svgW = useElementWidth(chartRef)
+  const narrow = svgW > 0 && svgW < 480
+  const fs = (n: number) => (narrow ? Math.max(n, (MIN_TEXT_CSS_PX * 560) / svgW) : n)
   const d = reduced ? toDisp(tg) : anim.d
   const t = reduced ? 0 : anim.t
   const px = (T: number) => (tg.P0 + T * tg.TICK).toFixed(1)
@@ -144,10 +152,10 @@ export default function QuoteExplorer() {
       by: yc - RH / 2 + 1.5,
       bh: RH - 3,
       w: z * 150,
-      f: bid ? 'hsl(216,56%,86%)' : 'hsl(12,58%,87%)',
+      f: bid ? tone(216, 56, 86) : tone(12, 58, 87),
       ty: yc + 3.6,
       p: px(i),
-      tc: ours || best ? '#16181D' : '#6B6E76',
+      tc: ours || best ? C.ink : C.muted,
       fw: ours ? 600 : 400,
       z,
     })
@@ -158,8 +166,8 @@ export default function QuoteExplorer() {
     const row = rows[T - IMIN]
     ours.push({ x: 84 + row.z * 150 + 1.5, y: row.by, h: row.bh, f })
   }
-  addOur(tg.bidT, '#1F4E99')
-  addOur(tg.askT, '#B4442C')
+  addOur(tg.bidT, C.bid)
+  addOur(tg.askT, C.ask)
 
   const ys = yOf(tg.sT)
   const yr = yOf(d.r)
@@ -182,18 +190,18 @@ export default function QuoteExplorer() {
       head: `${fx(x - 3.5, 2)},${fx(y2 - dir * 6, 2)} ${fx(x + 3.5, 2)},${fx(y2 - dir * 6, 2)} ${fx(x, 2)},${fx(y2, 2)}`,
     })
   }
-  addArrow(266, ys, yr, '#4A4D55', '−qγσ²τ')
-  addArrow(338, yr, yrp, '#16181D', '+αŝs')
+  addArrow(266, ys, yr, C.ink3, '−qγσ²τ')
+  addArrow(338, yr, yrp, C.ink, '+αŝs')
 
   const L = [
-    { y: yask, t: 'ask ' + px(tg.askT), c: '#B4442C', fw: 600 },
-    { y: yrp, t: 'r′ ' + fx(tg.P0 + tg.rpT * tg.TICK, 3), c: '#16181D', fw: 400 },
-    { y: yr, t: 'r ' + fx(tg.r, 3), c: '#4A4D55', fw: 400 },
-    { y: ys, t: 's ' + fx(tg.S, 2), c: '#4A4D55', fw: 400 },
-    { y: ybid, t: 'bid ' + px(tg.bidT), c: '#1F4E99', fw: 600 },
+    { y: yask, t: 'ask ' + px(tg.askT), c: C.ask, fw: 600 },
+    { y: yrp, t: 'r′ ' + fx(tg.P0 + tg.rpT * tg.TICK, narrow ? 2 : 3), c: C.ink, fw: 400 },
+    { y: yr, t: 'r ' + fx(tg.r, narrow ? 2 : 3), c: C.ink3, fw: 400 },
+    { y: ys, t: 's ' + fx(tg.S, 2), c: C.ink3, fw: 400 },
+    { y: ybid, t: 'bid ' + px(tg.bidT), c: C.bid, fw: 600 },
   ].map((o, k) => ({ ...o, k }))
   L.sort((u, v) => u.y - v.y || u.k - v.k)
-  const GAP = 15
+  const GAP = narrow ? fs(12) * 1.15 : 15
   const TOP = 50
   const BOT = 518
   const pos = L.map((o) => o.y)
@@ -246,59 +254,67 @@ export default function QuoteExplorer() {
 
   return (
     <div className="qx" ref={root}>
-      <div className="qx-chart">
+      <div className="qx-chart" ref={chartRef}>
         <svg viewBox="0 0 560 560" role="img" aria-label={aria}>
-          <text x="72" y="26" className="svg-kicker" textAnchor="end">PRICE</text>
-          <text x="84" y="26" className="svg-kicker">RESTING DEPTH</text>
-          <text x="450" y="26" className="svg-kicker">QUOTES</text>
-          <line x1="16" y1="36" x2="552" y2="36" stroke="#E3E2DC" />
-          <rect x="84" y={Math.min(yask, ybid)} width="346" height={Math.abs(ybid - yask)} fill="#F4F3EE" />
+          <text x="72" y="26" className="svg-kicker" textAnchor="end" style={narrow ? { fontSize: fs(12) } : undefined}>PRICE</text>
+          <text x="84" y="26" className="svg-kicker" style={narrow ? { fontSize: fs(12) } : undefined}>RESTING DEPTH</text>
+          <text x="450" y="26" className="svg-kicker" style={narrow ? { fontSize: fs(12) } : undefined}>QUOTES</text>
+          <line x1="16" y1="36" x2="552" y2="36" stroke={C.rule} />
+          <rect x="84" y={Math.min(yask, ybid)} width="346" height={Math.abs(ybid - yask)} fill={C.band} />
           {rows.map((rw, i) => (
             <g key={i}>
-              <line x1="84" y1={rw.ly} x2="430" y2={rw.ly} stroke="#EFEEE9" strokeWidth="0.5" />
+              <line x1="84" y1={rw.ly} x2="430" y2={rw.ly} stroke={C.grid} strokeWidth="0.5" />
               <rect x="84" y={rw.by} width={rw.w} height={rw.bh} fill={rw.f} />
-              <text x="72" y={rw.ty} fill={rw.tc} className="svg-mono" fontSize="10.5" fontWeight={rw.fw} textAnchor="end">
-                {rw.p}
-              </text>
+              {(!narrow || rw.fw === 600 || (i % 3 === 0 && rows[i - 1]?.fw !== 600 && rows[i + 1]?.fw !== 600)) && (
+                <text x="72" y={rw.ty + (narrow ? 2 : 0)} fill={rw.tc} className="svg-mono" fontSize={fs(10.5)} fontWeight={rw.fw} textAnchor="end">
+                  {rw.p}
+                </text>
+              )}
             </g>
           ))}
           {ours.map((o, i) => (
             <rect key={i} x={o.x} y={o.y} width="12" height={o.h} fill={o.f} />
           ))}
-          <line x1="84" y1={ys} x2="430" y2={ys} stroke="#16181D" strokeWidth="0.75" strokeDasharray="2 3" />
-          <line x1="84" y1={yr} x2="430" y2={yr} stroke="#6B6E76" strokeDasharray="6 4" />
-          <line x1="84" y1={yrp} x2="430" y2={yrp} stroke="#16181D" />
-          <line x1="84" y1={ybid} x2="430" y2={ybid} stroke="#1F4E99" strokeWidth="2" />
-          <line x1="84" y1={yask} x2="430" y2={yask} stroke="#B4442C" strokeWidth="2" />
+          <line x1="84" y1={ys} x2="430" y2={ys} stroke={C.ink} strokeWidth="0.75" strokeDasharray="2 3" />
+          <line x1="84" y1={yr} x2="430" y2={yr} stroke={C.muted} strokeDasharray="6 4" />
+          <line x1="84" y1={yrp} x2="430" y2={yrp} stroke={C.ink} />
+          <line x1="84" y1={ybid} x2="430" y2={ybid} stroke={C.bid} strokeWidth="2" />
+          <line x1="84" y1={yask} x2="430" y2={yask} stroke={C.ask} strokeWidth="2" />
           {arrows.map((ar, i) => (
             <g key={i}>
               <line x1={ar.x} y1={ar.y1} x2={ar.x} y2={ar.y2} stroke={ar.c} strokeWidth="1.25" />
               <polygon points={ar.head} fill={ar.c} />
-              <text x={ar.tx} y={ar.ty} fill={ar.c} className="svg-mono" fontSize="11">
+              <text x={ar.tx} y={ar.ty} fill={ar.c} className="svg-mono" fontSize={fs(11)}>
                 {ar.label}
               </text>
             </g>
           ))}
-          <line x1="404" y1={ybid} x2="404" y2={yask} stroke="#16181D" />
-          <line x1="399" y1={ybid} x2="409" y2={ybid} stroke="#16181D" />
-          <line x1="399" y1={yask} x2="409" y2={yask} stroke="#16181D" />
-          <text x="412" y={(ybid + yask) / 2 + 4} fill="#16181D" className="svg-mono" fontSize="12">δ</text>
+          <line x1="404" y1={ybid} x2="404" y2={yask} stroke={C.ink} />
+          <line x1="399" y1={ybid} x2="409" y2={ybid} stroke={C.ink} />
+          <line x1="399" y1={yask} x2="409" y2={yask} stroke={C.ink} />
+          <text x="412" y={(ybid + yask) / 2 + 4} fill={C.ink} className="svg-mono" fontSize={fs(12)}>δ</text>
           {labels.map((lb) => (
             <g key={lb.k}>
               <polyline points={lb.lead} fill="none" stroke={lb.c} strokeWidth="0.75" />
-              <text x="450" y={lb.ty} fill={lb.c} className="svg-mono" fontSize="12" fontWeight={lb.fw}>
+              <text x="450" y={lb.ty} fill={lb.c} className="svg-mono" fontSize={fs(12)} fontWeight={lb.fw}>
                 {lb.t}
               </text>
             </g>
           ))}
-          <line x1="16" y1="528" x2="552" y2="528" stroke="#E3E2DC" />
-          <rect x="16" y="539" width="12" height="9" fill="#1F4E99" />
-          <rect x="30" y="539" width="12" height="9" fill="#B4442C" />
-          <text x="50" y="547" className="svg-small">our orders, joining the back of each FIFO queue</text>
-          <line x1="330" y1="543.5" x2="354" y2="543.5" stroke="#6B6E76" strokeDasharray="6 4" />
-          <text x="360" y="547" className="svg-small">r (AS)</text>
-          <line x1="412" y1="543.5" x2="436" y2="543.5" stroke="#16181D" />
-          <text x="442" y="547" className="svg-small">r′ (AS + ML)</text>
+          <line x1="16" y1="528" x2="552" y2="528" stroke={C.rule} />
+          <rect x="16" y="539" width="12" height="9" fill={C.bid} />
+          <rect x="30" y="539" width="12" height="9" fill={C.ask} />
+          <text x="50" y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
+            {narrow ? 'our orders' : 'our orders, joining the back of each FIFO queue'}
+          </text>
+          <line x1={narrow ? 168 : 330} y1="543.5" x2={narrow ? 192 : 354} y2="543.5" stroke={C.muted} strokeDasharray="6 4" />
+          <text x={narrow ? 198 : 360} y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
+            r (AS)
+          </text>
+          <line x1={narrow ? 300 : 412} y1="543.5" x2={narrow ? 324 : 436} y2="543.5" stroke={C.ink} />
+          <text x={narrow ? 330 : 442} y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
+            r′ (AS + ML)
+          </text>
         </svg>
       </div>
 

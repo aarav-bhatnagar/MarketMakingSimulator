@@ -25,6 +25,8 @@ export interface OrbitOptions {
   yawRange?: [number, number]
   pitchRange?: [number, number]
   zoomRange?: [number, number]
+  /** Client to logical mapping (stacked phone layouts); default: scale by width. */
+  toLogical?: (clientX: number, clientY: number) => { x: number; y: number }
 }
 
 const clamp = (v: number, r: [number, number]) => Math.max(r[0], Math.min(r[1], v))
@@ -46,6 +48,8 @@ export function useOrbit(canvasRef: RefObject<HTMLCanvasElement | null>, o: Orbi
     let pinchD = 0
     let pinchZ = 1
     const logical = (e: { clientX: number; clientY: number }) => {
+      const map = opts.current.toLogical
+      if (map) return map(e.clientX, e.clientY)
       const r = c.getBoundingClientRect()
       const s = opts.current.width / (r.width || 1)
       return { x: (e.clientX - r.left) * s, y: (e.clientY - r.top) * s }

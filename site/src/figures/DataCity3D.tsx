@@ -2,8 +2,9 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CanvasTip, ViewControls } from '../components/FigureKit'
 import type { Dataset, DatasetDay } from '../data/types'
 import { pointInPoly, useOrbit, useTip, type Tip, type View } from '../lib/orbit'
-import { FONT, line, polyPath, text, useCanvasFigure } from '../lib/canvas'
+import { FONT, isNarrow, line, polyPath, text, useCanvasFigure } from '../lib/canvas'
 import { prefersReducedMotion } from '../lib/motion'
+import { C, shade as lit, useTheme } from '../lib/theme'
 
 // Port of DataCity3D.dc.html: one 3-D bar per symbol-day, height = events per
 // day, dark cap = trades on the same scale. Values come from
@@ -20,7 +21,7 @@ type Sym = (typeof SYMS)[number]
 type Sel = 'both' | Sym
 const HUE: Record<Sym, number> = { BTCUSDT: 216, ETHUSDT: 12 }
 const ROWY: Record<Sym, number> = { BTCUSDT: 0.62, ETHUSDT: -0.62 }
-const SYM_COLOR: Record<Sym, string> = { BTCUSDT: '#1F4E99', ETHUSDT: '#B4442C' }
+const SYM_COLOR = (s: Sym) => (s === 'BTCUSDT' ? C.bid : C.ask)
 
 interface Model {
   dates: string[]
@@ -106,21 +107,22 @@ function draw(
   const FY = 1.12
   const fl = [P(-FX, -FY, 0), P(FX, -FY, 0), P(FX, FY, 0), P(-FX, FY, 0)]
   polyPath(ctx, fl.flatMap((p) => [p[0], p[1]]))
-  ctx.fillStyle = '#F4F3EE'
+  ctx.fillStyle = C.band
   ctx.fill()
-  ctx.strokeStyle = '#E3E2DC'
+  ctx.strokeStyle = C.rule
   ctx.lineWidth = 1
   ctx.stroke()
   for (const mv of [50, 100, 150, 200]) {
     const a = P(-FX, -FY, mv)
     const b = P(FX, -FY, mv)
-    line(ctx, a[0], a[1], b[0], b[1], '#E3E2DC', 0.75)
-    text(ctx, mv + 'M', a[0] - 8, a[1] + 4, { size: 11, fill: '#6B6E76', family: FONT.mono, anchor: 'end' })
+    line(ctx, a[0], a[1], b[0], b[1], C.rule, 0.75)
+    text(ctx, mv + 'M', a[0] - 8, a[1] + 4, { size: 11, fill: C.muted, family: FONT.mono, anchor: 'end' })
   }
   const a0 = P(-FX, -FY, 0)
   const a1 = P(-FX, -FY, 225)
-  line(ctx, a0[0], a0[1], a1[0], a1[1], '#6B6E76', 1)
-  text(ctx, 'M EVENTS / DAY', a1[0] + 10, a1[1] - 8, { size: 11, fill: '#6B6E76', anchor: 'middle', ls: 0.06 })
+  line(ctx, a0[0], a0[1], a1[0], a1[1], C.muted, 1)
+  if (isNarrow()) text(ctx, 'M EVENTS / DAY', Math.max(6, a1[0] - 40), a1[1] - 14, { size: 11, fill: C.muted, ls: 0.06 })
+  else text(ctx, 'M EVENTS / DAY', a1[0] + 10, a1[1] - 8, { size: 11, fill: C.muted, anchor: 'middle', ls: 0.06 })
 
   // bars, back to front
   interface Bar {
@@ -154,7 +156,7 @@ function draw(
     ctx.globalAlpha = op
     ctx.fillStyle = fill
     ctx.fill()
-    ctx.strokeStyle = '#FDFDFB'
+    ctx.strokeStyle = C.paper
     ctx.lineWidth = 0.6
     ctx.lineJoin = 'round'
     ctx.stroke()
@@ -171,13 +173,13 @@ function draw(
           P(b.x + qb[0] * Wb, b.y + qb[1] * Wb, z1),
           P(b.x + qa[0] * Wb, b.y + qa[1] * Wb, z1),
         ],
-        `hsl(${hue},56%,${Math.round(shade(L - 10, sd.n[0], sd.n[1]))}%)`,
+        lit(hue, 56, Math.round(shade(L - 10, sd.n[0], sd.n[1]))),
         op,
       )
     }
     face(
       [P(b.x - Wb, b.y - Wb, z1), P(b.x + Wb, b.y - Wb, z1), P(b.x + Wb, b.y + Wb, z1), P(b.x - Wb, b.y + Wb, z1)],
-      `hsl(${hue},56%,${Math.round(L + 12)}%)`,
+      lit(hue, 56, Math.round(L + 12)),
       op,
     )
   }
@@ -236,13 +238,13 @@ function draw(
       const r1 = ring(GHOST)
       ctx.setLineDash([3, 3])
       ctx.lineDashOffset = -((t * 0.5) % 6)
-      ctx.strokeStyle = dim ? '#C9C7BF' : '#6B6E76'
+      ctx.strokeStyle = dim ? C.axis : C.muted
       ctx.lineWidth = 1
       polyPath(ctx, r0.flatMap((p) => [p[0], p[1]]))
       ctx.stroke()
       polyPath(ctx, r1.flatMap((p) => [p[0], p[1]]))
       ctx.globalAlpha = 0.55
-      ctx.fillStyle = '#FDFDFB'
+      ctx.fillStyle = C.paper
       ctx.fill()
       ctx.globalAlpha = 1
       ctx.stroke()
@@ -256,7 +258,7 @@ function draw(
       ctx.lineDashOffset = 0
       if (!dim) {
         const tp = P(b.x, b.y, GHOST)
-        tags.push({ x: tp[0], y: tp[1] - 12, t: 'pending', c: '#4A4D55' })
+        tags.push({ x: tp[0], y: tp[1] - 12, t: 'pending', c: C.ink3 })
       }
       continue
     }
@@ -268,21 +270,21 @@ function draw(
     box(b, 0, h - capH, base, op, HUE[b.sym])
     box(b, h - capH, h, base - 40, op, HUE[b.sym])
     hitTest(b, h)
-    if (pin && pin.sym === b.sym && pin.i === b.i) marks.push({ b, z: h, col: '#16181D' })
+    if (pin && pin.sym === b.sym && pin.i === b.i) marks.push({ b, z: h, col: C.ink })
     if (sel === b.sym && b.rise > 0.98) {
       const tp = P(b.x, b.y, h)
-      tags.push({ x: tp[0], y: tp[1] - 10, t: ev.toFixed(1), c: '#16181D' })
+      tags.push({ x: tp[0], y: tp[1] - 10, t: ev.toFixed(1), c: C.ink })
     }
   }
   const hb = hit as Bar | null
   const ht = hitTop as [number, number, number] | null
-  if (hb && !(pin && pin.sym === hb.sym && pin.i === hb.i)) marks.push({ b: hb, z: hitZ, col: '#6B6E76' })
+  if (hb && !(pin && pin.sym === hb.sym && pin.i === hb.i)) marks.push({ b: hb, z: hitZ, col: C.muted })
   for (const mk of marks) outline(mk.b, mk.z, mk.col)
   if (pin && !tags.length) {
     const pb = bars.find((b) => b.sym === pin.sym && b.i === pin.i && b.d)
     if (pb && pb.d) {
       const tp = P(pb.x, pb.y, (pb.d[0] / 1e6) * pb.rise)
-      tags.push({ x: tp[0], y: tp[1] - 10, t: (pb.d[0] / 1e6).toFixed(1) + 'M', c: '#16181D' })
+      tags.push({ x: tp[0], y: tp[1] - 10, t: (pb.d[0] / 1e6).toFixed(1) + 'M', c: C.ink })
     }
   }
   if (hb && ht) onHit({ sym: hb.sym, i: hb.i }, ht[0], ht[1])
@@ -294,17 +296,18 @@ function draw(
     const q = P(i - half, FY + 0.12, 0)
     const mo = Number(date.slice(5, 7)) - 1
     const yr = date.slice(0, 4)
-    text(ctx, MON[mo], q[0], q[1] + 16, { size: 12, fill: '#3D4048', family: FONT.mono, anchor: 'middle' })
-    if (yr !== prevYear) text(ctx, yr, q[0], q[1] + 29, { size: 10, fill: '#6B6E76', family: FONT.mono, anchor: 'middle' })
+    text(ctx, MON[mo], q[0], q[1] + 16, { size: 12, fill: C.ink2, family: FONT.mono, anchor: 'middle' })
+    if (yr !== prevYear) text(ctx, yr, q[0], q[1] + 29, { size: 10, fill: C.muted, family: FONT.mono, anchor: 'middle', minor: true })
     prevYear = yr
   })
   for (const sym of SYMS) {
     const q = P(FX + 0.15, ROWY[sym], 0)
-    text(ctx, sym, q[0], q[1] + 4, { size: 12, fill: SYM_COLOR[sym], weight: 600, ls: 0.06 })
+    text(ctx, sym, q[0], q[1] + 4, { size: 12, fill: SYM_COLOR(sym), weight: 600, ls: 0.06, short: sym.slice(0, 3) })
   }
 }
 
 export default function DataCity3D({ dataset }: { dataset: Dataset }) {
+  useTheme()
   const [sel, setSel] = useState<Sel>('both')
   // prefers-reduced-motion: start paused on a fully risen static frame; the
   // button still lets the reader start the motion explicitly.
@@ -406,27 +409,27 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
         <div className="fig-legend">
           <span>
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-              <rect x="1" y="1" width="12" height="12" fill="hsl(216,56%,62%)" />
+              <rect x="1" y="1" width="12" height="12" fill={lit(216, 56, 62)} />
             </svg>
             BTCUSDT
           </span>
           <span>
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-              <rect x="1" y="1" width="12" height="12" fill="hsl(12,58%,66%)" />
+              <rect x="1" y="1" width="12" height="12" fill={lit(12, 58, 66)} />
             </svg>
             ETHUSDT
           </span>
           <span>
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-              <rect x="1" y="1" width="12" height="4" fill="#163A73" />
-              <rect x="1" y="5" width="12" height="8" fill="hsl(216,56%,80%)" />
+              <rect x="1" y="1" width="12" height="4" fill={C.bidDeep} />
+              <rect x="1" y="5" width="12" height="8" fill={lit(216, 56, 80)} />
             </svg>
             dark cap = trades (same scale)
           </span>
           {m.pending > 0 && (
             <span>
               <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                <rect x="1.5" y="1.5" width="11" height="11" fill="none" stroke="#6B6E76" strokeDasharray="2 2" />
+                <rect x="1.5" y="1.5" width="11" height="11" fill="none" stroke={C.muted} strokeDasharray="2 2" />
               </svg>
               pending conversion
             </span>

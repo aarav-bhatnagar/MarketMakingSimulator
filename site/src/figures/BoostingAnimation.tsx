@@ -1,8 +1,9 @@
 import { useCallback, useRef, useState } from 'react'
 import { CanvasTip } from '../components/FigureKit'
-import { FONT, line, text, useCanvasFigure } from '../lib/canvas'
+import { FONT, flowLegend, isNarrow, line, text, useCanvasFigure } from '../lib/canvas'
 import type { Tip } from '../lib/orbit'
 import { prefersReducedMotion, useInView, useTicker } from '../lib/motion'
+import { C, tone, useTheme } from '../lib/theme'
 
 // Port of BoostingAnimation.dc.html: gradient boosting with depth-2 trees on
 // 120 synthetic points, computed in the browser. Left: data, truth and the
@@ -13,6 +14,12 @@ import { prefersReducedMotion, useInView, useTicker } from '../lib/motion'
 
 const W = 1100
 const H = 460
+/** Phone layout: panel A, then B (newest tree), then C (loss), stacked. */
+const STACK = [
+  { x: 0, y: 0, w: 600, h: 460 },
+  { x: 600, y: 0, w: 500, h: 264, maxScale: 1.2 },
+  { x: 600, y: 264, w: 500, h: 196, maxScale: 1.2 },
+]
 const R = 60
 
 interface Tree {
@@ -143,7 +150,7 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
   const sgn = (v: number, d: number) => (v < 0 ? '−' : '+') + Math.abs(v).toFixed(d)
   const mono = FONT.mono
 
-  ctx.fillStyle = '#FDFDFB'
+  ctx.fillStyle = C.paper
   ctx.fillRect(0, 0, W, H)
 
   // ---- panel A
@@ -156,47 +163,75 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
   const sx = (x: number) => X0 + ((x + 1) / 2) * (X1 - X0)
   const sy = (y: number) => YB - ((y - YMIN) / (YMAX - YMIN)) * (YB - YT)
   const tree = D.trees[m - 1]
-  text(ctx, 'A · DATA AND ENSEMBLE PREDICTION', 64, 22, { size: 12, fill: '#6B6E76', weight: 600, ls: 0.06 })
-  text(ctx, 'tree ' + m + ' / 60', 560, 22, { size: 13, fill: '#16181D', anchor: 'end', family: mono })
+  text(ctx, 'A · DATA AND ENSEMBLE PREDICTION', 64, 22, { size: 12, fill: C.muted, weight: 600, ls: 0.06, short: 'A · DATA AND PREDICTION' })
+  text(ctx, 'tree ' + m + ' / 60', 560, 22, { size: 13, fill: C.ink, anchor: 'end', family: mono })
 
   // legend
-  ctx.globalAlpha = 0.7
-  ctx.beginPath()
-  ctx.arc(70, 43, 2.8, 0, Math.PI * 2)
-  ctx.fillStyle = '#3D4048'
-  ctx.fill()
-  ctx.globalAlpha = 1
-  const lg = { size: 12, fill: '#3D4048' }
-  text(ctx, 'observation', 80, 47, lg)
-  line(ctx, 164, 43, 186, 43, '#6B6E76', 1.2, [4, 3])
-  text(ctx, 'true signal', 192, 47, lg)
-  line(ctx, 268, 43, 290, 43, '#1F4E99', 2)
-  text(ctx, 'ensemble prediction', 296, 47, lg)
-  ctx.globalAlpha = 0.55
-  line(ctx, 424, 37, 424, 49, '#B4442C', 1.2)
-  ctx.globalAlpha = 1
-  text(ctx, 'residual', 432, 47, lg)
-  line(ctx, 492, 37, 492, 49, '#B4442C', 1, [3, 2])
-  text(ctx, 'split', 500, 47, lg)
+  const narrow = isNarrow()
+  if (narrow) {
+    const dot = (x: number, y: number) => {
+      ctx.globalAlpha = 0.7
+      ctx.beginPath()
+      ctx.arc(x + 4, y, 3.5, 0, Math.PI * 2)
+      ctx.fillStyle = C.ink2
+      ctx.fill()
+      ctx.globalAlpha = 1
+    }
+    flowLegend(
+      ctx,
+      [
+        { w: 8, mark: dot, label: 'observation' },
+        { w: 22, mark: (x, y) => line(ctx, x, y, x + 22, y, C.muted, 1.2, [4, 3]), label: 'true signal' },
+        { w: 22, mark: (x, y) => line(ctx, x, y, x + 22, y, C.bid, 2), label: 'prediction' },
+        { w: 2, mark: (x, y) => line(ctx, x + 1, y - 7, x + 1, y + 7, C.ask, 1.2), label: 'residual' },
+        { w: 2, mark: (x, y) => line(ctx, x + 1, y - 7, x + 1, y + 7, C.ask, 1, [3, 2]), label: 'split' },
+      ],
+      64,
+      45,
+      592,
+      { size: 12, fill: C.ink2 },
+    )
+  }
+  if (!narrow) ctx.globalAlpha = 0.7
+  if (!narrow) {
+    ctx.beginPath()
+    ctx.arc(70, 43, 2.8, 0, Math.PI * 2)
+    ctx.fillStyle = C.ink2
+    ctx.fill()
+    ctx.globalAlpha = 1
+    const lg = { size: 12, fill: C.ink2 }
+    text(ctx, 'observation', 80, 47, lg)
+    line(ctx, 164, 43, 186, 43, C.muted, 1.2, [4, 3])
+    text(ctx, 'true signal', 192, 47, lg)
+    line(ctx, 268, 43, 290, 43, C.bid, 2)
+    text(ctx, 'ensemble prediction', 296, 47, lg)
+    ctx.globalAlpha = 0.55
+    line(ctx, 424, 37, 424, 49, C.ask, 1.2)
+    ctx.globalAlpha = 1
+    text(ctx, 'residual', 432, 47, lg)
+    line(ctx, 492, 37, 492, 49, C.ask, 1, [3, 2])
+    text(ctx, 'split', 500, 47, lg)
+  }
 
   for (const v of [-2, -1, 0, 1, 2]) {
-    line(ctx, 64, sy(v), 560, sy(v), v === 0 ? '#C9C7BF' : '#ECEBE6', 1)
-    text(ctx, fmt(v, 0), 56, sy(v) + 4, { size: 12, fill: '#4A4D55', anchor: 'end', family: mono })
+    line(ctx, 64, sy(v), 560, sy(v), v === 0 ? C.axis : C.grid, 1)
+    text(ctx, fmt(v, 0), 56, sy(v) + 4, { size: 12, fill: C.ink3, anchor: 'end', family: mono })
   }
   for (const v of [-1, -0.5, 0, 0.5, 1]) {
-    line(ctx, sx(v), 392, sx(v), 404, '#C9C7BF', 1)
-    text(ctx, fmt(v, 1), sx(v), 420, { size: 12, fill: '#4A4D55', anchor: 'middle', family: mono })
+    line(ctx, sx(v), 392, sx(v), 404, C.axis, 1)
+    text(ctx, fmt(v, 1), sx(v), 420, { size: 12, fill: C.ink3, anchor: 'middle', family: mono })
   }
-  line(ctx, 64, 392, 560, 392, '#16181D', 1)
+  line(ctx, 64, 392, 560, 392, C.ink, 1)
   text(ctx, 'OBI₁ = (bid₁ − ask₁) / (bid₁ + ask₁), top-of-book size imbalance', 312, 446, {
     size: 12.5,
-    fill: '#3D4048',
+    fill: C.ink2,
     anchor: 'middle',
+    short: 'OBI₁, top-of-book size imbalance',
   })
   ctx.save()
   ctx.translate(18, 231)
   ctx.rotate(-Math.PI / 2)
-  text(ctx, 'next-second mid return (bp)', 0, 0, { size: 12.5, fill: '#3D4048', anchor: 'middle' })
+  text(ctx, 'next-second mid return (bp)', 0, 0, { size: 12.5, fill: C.ink2, anchor: 'middle' })
   ctx.restore()
 
   // newest tree: leaf colouring strip + splits
@@ -204,7 +239,7 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
   for (const t of D.trees) for (const v of t.v) vmax = Math.max(vmax, Math.abs(v))
   const leafFill = (v: number) => {
     const k = Math.min(1, Math.abs(v) / vmax)
-    return v >= 0 ? `hsl(216,56%,${Math.round(93 - k * 21)}%)` : `hsl(12,58%,${Math.round(93 - k * 21)}%)`
+    return v >= 0 ? tone(216, 56, Math.round(93 - k * 21)) : tone(12, 58, Math.round(93 - k * 21))
   }
   const edgesX = [-1, tree.tl, tree.t0, tree.tr, 1]
   ctx.globalAlpha = op
@@ -233,8 +268,8 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
       }
     }
     if (side === 'c') tx = Math.max(X0 + 22, Math.min(X1 - 22, X))
-    line(ctx, X, row === 1 ? 86 : 100, X, 392, '#B4442C', row === 1 ? 1.2 : 0.9, [3, 3])
-    text(ctx, fmt(x, 2), tx, row === 1 ? 82 : 96, { size: 11, fill: '#B4442C', anchor, family: mono, alpha: op })
+    line(ctx, X, row === 1 ? 86 : 100, X, 392, C.ask, row === 1 ? 1.2 : 0.9, [3, 3])
+    text(ctx, fmt(x, 2), tx, row === 1 ? 82 : 96, { size: 11, fill: C.ask, anchor, family: mono, alpha: op })
   }
   splitItem(tree.t0, 1, 'c')
   splitItem(tree.tl, 2, 'l')
@@ -243,7 +278,7 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
 
   // residual sticks, truth, dots, ensemble
   ctx.globalAlpha = 0.42
-  ctx.strokeStyle = '#B4442C'
+  ctx.strokeStyle = C.ask
   ctx.lineWidth = 1
   ctx.beginPath()
   for (let i = 0; i < D.N; i++) {
@@ -260,13 +295,13 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
     if (i) ctx.lineTo(sx(x), sy(D.truth(x)))
     else ctx.moveTo(sx(x), sy(D.truth(x)))
   }
-  ctx.strokeStyle = '#6B6E76'
+  ctx.strokeStyle = C.muted
   ctx.lineWidth = 1.2
   ctx.setLineDash([4, 3])
   ctx.stroke()
   ctx.setLineDash([])
   ctx.globalAlpha = 0.68
-  ctx.fillStyle = '#3D4048'
+  ctx.fillStyle = C.ink2
   ctx.beginPath()
   for (let i = 0; i < D.N; i++) {
     const X = sx(D.tr.xs[i])
@@ -299,18 +334,22 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
     ctx.lineTo(sx(br[i + 1]), y)
   }
   ctx.lineJoin = 'miter'
-  ctx.strokeStyle = '#FDFDFB'
+  ctx.strokeStyle = C.paper
   ctx.lineWidth = 4.5
   ctx.stroke()
-  ctx.strokeStyle = '#1F4E99'
+  ctx.strokeStyle = C.bid
   ctx.lineWidth = 2
   ctx.stroke()
 
-  line(ctx, 598, 12, 598, 450, '#E3E2DC', 1)
+  line(ctx, 598, 12, 598, 450, C.rule, 1)
 
   // ---- panel B: newest tree
-  text(ctx, 'B · TREE ' + m + ', FITTED TO THE RESIDUALS', 620, 22, { size: 12, fill: '#6B6E76', weight: 600, ls: 0.06 })
-  text(ctx, 'Leaf = mean residual of its points. The ensemble adds 0.15 × leaf.', 620, 42, { size: 12, fill: '#4A4D55' })
+  text(ctx, 'B · TREE ' + m + ', FITTED TO THE RESIDUALS', 620, 22, { size: 12, fill: C.muted, weight: 600, ls: 0.06 })
+  text(ctx, 'Leaf = mean residual of its points. The ensemble adds 0.15 × leaf.', 620, 42, {
+    size: 12,
+    fill: C.ink3,
+    short: 'Leaf = mean residual; ensemble adds 0.15 × leaf.',
+  })
   ctx.globalAlpha = op
   const root = { cx: 849, y: 63 }
   const kids = [
@@ -319,10 +358,10 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
   ]
   const leafCx = [672, 786, 912, 1026]
   const edge = (x1: number, y1: number, x2: number, y2: number, label: string, left: boolean) => {
-    line(ctx, x1, y1, x2, y2, '#9C9A92', 1)
+    line(ctx, x1, y1, x2, y2, C.neutral, 1)
     text(ctx, label, (x1 + x2) / 2 + (left ? -8 : 8), (y1 + y2) / 2 + 3, {
       size: 11,
-      fill: '#6B6E76',
+      fill: C.muted,
       anchor: left ? 'end' : 'start',
       alpha: op,
     })
@@ -339,25 +378,25 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
     { cx: kids[1].cx, y: kids[1].y, t: tree.tr },
   ]
   for (const n of inner) {
-    ctx.fillStyle = '#FDFDFB'
+    ctx.fillStyle = C.paper
     ctx.fillRect(n.cx - 66, n.y, 132, 30)
-    ctx.strokeStyle = '#16181D'
+    ctx.strokeStyle = C.ink
     ctx.lineWidth = 1
     ctx.strokeRect(n.cx - 66, n.y, 132, 30)
-    text(ctx, 'OBI₁ ≤ ' + fmt(n.t, 2), n.cx, n.y + 19.5, { size: 13, fill: '#16181D', anchor: 'middle', family: mono, alpha: op })
+    text(ctx, 'OBI₁ ≤ ' + fmt(n.t, 2), n.cx, n.y + 19.5, { size: 13, fill: C.ink, anchor: 'middle', family: mono, alpha: op })
   }
   tree.v.forEach((v, i) => {
     const cx = leafCx[i]
     ctx.fillStyle = leafFill(v)
     ctx.fillRect(cx - 48, 202, 96, 42)
-    ctx.strokeStyle = v >= 0 ? '#1F4E99' : '#B4442C'
+    ctx.strokeStyle = v >= 0 ? C.bid : C.ask
     ctx.strokeRect(cx - 48, 202, 96, 42)
-    text(ctx, sgn(v, 3), cx, 220, { size: 13, fill: '#16181D', anchor: 'middle', family: mono, alpha: op })
-    text(ctx, 'n = ' + tree.n[i], cx, 237, { size: 11, fill: '#3D4048', anchor: 'middle', family: mono, alpha: op })
+    text(ctx, sgn(v, 3), cx, 220, { size: 13, fill: C.ink, anchor: 'middle', family: mono, alpha: op })
+    text(ctx, 'n = ' + tree.n[i], cx, 237, { size: 11, fill: C.ink2, anchor: 'middle', family: mono, alpha: op })
   })
   ctx.globalAlpha = 1
 
-  line(ctx, 620, 264, 1080, 264, '#E3E2DC', 1)
+  line(ctx, 620, 264, 1080, 264, C.rule, 1)
 
   // ---- panel C: loss
   const LX0 = 664
@@ -372,34 +411,34 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
   const interp = (L: number[]) => L[m - 1] + e * (L[m] - L[m - 1])
   const lt = interp(D.Ltr)
   const lv = interp(D.Lva)
-  text(ctx, 'C · LOSS (MSE, LOG SCALE)', 620, 284, { size: 12, fill: '#6B6E76', weight: 600, ls: 0.06 })
+  text(ctx, 'C · LOSS (MSE, LOG SCALE)', 620, 284, { size: 12, fill: C.muted, weight: 600, ls: 0.06, short: 'C · LOSS (MSE)' })
   text(ctx, 'train ' + lt.toFixed(3) + ' · held-out ' + lv.toFixed(3), 1080, 284, {
     size: 11.5,
-    fill: '#16181D',
+    fill: C.ink,
     anchor: 'end',
     family: mono,
   })
   for (const v of [0.1, 0.2, 0.4].filter((q) => q >= lmin && q <= lmax)) {
-    line(ctx, 664, ly(v), 1000, ly(v), '#ECEBE6', 1)
-    text(ctx, v.toFixed(1), 656, ly(v) + 4, { size: 11.5, fill: '#4A4D55', anchor: 'end', family: mono })
+    line(ctx, 664, ly(v), 1000, ly(v), C.grid, 1)
+    text(ctx, v.toFixed(1), 656, ly(v) + 4, { size: 11.5, fill: C.ink3, anchor: 'end', family: mono })
   }
   for (const r of [0, 10, 20, 30, 40, 50, 60]) {
-    line(ctx, lx(r), 392, lx(r), 398, '#C9C7BF', 1)
-    text(ctx, String(r), lx(r), 418, { size: 11.5, fill: '#4A4D55', anchor: 'middle', family: mono })
+    line(ctx, lx(r), 392, lx(r), 398, C.axis, 1)
+    text(ctx, String(r), lx(r), 418, { size: 11.5, fill: C.ink3, anchor: 'middle', family: mono })
   }
-  line(ctx, 664, 392, 1000, 392, '#16181D', 1)
+  line(ctx, 664, 392, 1000, 392, C.ink, 1)
   const floor = D.SD * D.SD
-  line(ctx, 664, ly(floor), 1000, ly(floor), '#6B6E76', 1, [2, 3])
-  text(ctx, 'noise σ²', 668, ly(floor) - 5, { size: 11, fill: '#4A4D55' })
+  line(ctx, 664, ly(floor), 1000, ly(floor), C.muted, 1, [2, 3])
+  text(ctx, 'noise σ²', 668, ly(floor) - 5, { size: 11, fill: C.ink3 })
   const bestV = D.Lva[D.bestR]
   ctx.beginPath()
   ctx.arc(lx(D.bestR), ly(bestV), 3, 0, Math.PI * 2)
-  ctx.fillStyle = '#FDFDFB'
+  ctx.fillStyle = C.paper
   ctx.fill()
-  ctx.strokeStyle = '#16181D'
+  ctx.strokeStyle = C.ink
   ctx.lineWidth = 1
   ctx.stroke()
-  text(ctx, 'best held-out: ' + D.bestR + ' trees', lx(D.bestR) + 6, ly(bestV) - 14, { size: 11, fill: '#3D4048' })
+  text(ctx, 'best held-out: ' + D.bestR + ' trees', lx(D.bestR) + 6, ly(bestV) - 14, { size: 11, fill: C.ink2 })
 
   const stroke = (pts: [number, number][], col: string, w: number) => {
     ctx.beginPath()
@@ -416,25 +455,25 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
     p.push([lx(curR), ly(interp(L))])
     return p
   }
-  stroke(full(D.Lva), '#D9D7CF', 1.5)
-  stroke(full(D.Ltr), 'hsl(216,56%,86%)', 1.5)
-  stroke(part(D.Lva), '#6B6E76', 1.5)
-  stroke(part(D.Ltr), '#1F4E99', 1.8)
+  stroke(full(D.Lva), C.soft, 1.5)
+  stroke(full(D.Ltr), tone(216, 56, 86), 1.5)
+  stroke(part(D.Lva), C.muted, 1.5)
+  stroke(part(D.Ltr), C.bid, 1.8)
   ctx.globalAlpha = 0.35
-  line(ctx, lx(curR), 298, lx(curR), 392, '#16181D', 0.6)
+  line(ctx, lx(curR), 298, lx(curR), 392, C.ink, 0.6)
   ctx.globalAlpha = 1
   ctx.beginPath()
   ctx.arc(lx(curR), ly(lv), 3.5, 0, Math.PI * 2)
-  ctx.fillStyle = '#FDFDFB'
+  ctx.fillStyle = C.paper
   ctx.fill()
-  ctx.strokeStyle = '#6B6E76'
+  ctx.strokeStyle = C.muted
   ctx.lineWidth = 1.5
   ctx.stroke()
   ctx.beginPath()
   ctx.arc(lx(curR), ly(lt), 3.5, 0, Math.PI * 2)
-  ctx.fillStyle = '#1F4E99'
+  ctx.fillStyle = C.bid
   ctx.fill()
-  ctx.strokeStyle = '#FDFDFB'
+  ctx.strokeStyle = C.paper
   ctx.lineWidth = 1
   ctx.stroke()
   let tY = ly(D.Ltr[R]) + 4
@@ -449,12 +488,13 @@ function drawBoost(ctx: CanvasRenderingContext2D, D: Model, s: State) {
       vY = mid + 6.5
     }
   }
-  text(ctx, 'train', 1006, tY, { size: 12, fill: '#1F4E99', weight: 500 })
-  text(ctx, 'held-out', 1006, vY, { size: 12, fill: '#4A4D55', weight: 500 })
-  text(ctx, 'number of trees', 832, 444, { size: 12.5, fill: '#3D4048', anchor: 'middle' })
+  text(ctx, 'train', 1006, tY, { size: 12, fill: C.bid, weight: 500 })
+  text(ctx, 'held-out', 1006, vY, { size: 12, fill: C.ink3, weight: 500 })
+  text(ctx, 'number of trees', 832, 444, { size: 12.5, fill: C.ink2, anchor: 'middle' })
 }
 
 export default function BoostingAnimation() {
+  useTheme()
   const D = model()
   const [s, setS] = useState<State>(() =>
     prefersReducedMotion()
@@ -477,7 +517,13 @@ export default function BoostingAnimation() {
     })
   }, [])
   useTicker(s.playing && inView, 80, onTick)
-  const { canvasRef } = useCanvasFigure({ width: W, height: H, running: false, draw: (ctx) => drawBoost(ctx, D, s) })
+  const { canvasRef, toLogical, toPercent } = useCanvasFigure({
+    width: W,
+    height: H,
+    running: false,
+    draw: (ctx) => drawBoost(ctx, D, s),
+    stack: { width: 600, panels: STACK },
+  })
   const m = Math.max(1, Math.min(R, s.m))
   const [tip, setTip] = useState<Tip | null>(null)
   const go = (v: number) => {
@@ -486,10 +532,7 @@ export default function BoostingAnimation() {
   }
   // Panel C (loss) spans x 664..1000 for 0..60 trees, y 290..400.
   const roundAt = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const r = e.currentTarget.getBoundingClientRect()
-    const k = W / r.width
-    const x = (e.clientX - r.left) * k
-    const y = (e.clientY - r.top) * k
+    const { x, y } = toLogical(e.clientX, e.clientY)
     if (x < 650 || x > 1012 || y < 276 || y > 426) return null
     return Math.max(1, Math.min(R, Math.round(((x - 664) / 336) * R)))
   }
@@ -519,7 +562,7 @@ export default function BoostingAnimation() {
         <canvas
           ref={canvasRef}
           className="fig-canvas fig-hit"
-          style={{ aspectRatio: `${W} / ${H}`, touchAction: 'pan-y' }}
+          style={{ touchAction: 'pan-y' }}
           onPointerDown={(e) => {
             const n = roundAt(e)
             if (n !== null) {
@@ -532,7 +575,7 @@ export default function BoostingAnimation() {
           role="img"
           aria-label={`Illustrative animation of gradient boosting on synthetic data. Left: 120 noisy points of next-second return against top-of-book imbalance, with a step-function prediction that improves as depth-2 trees are added. Top right: the newest tree, fitted to the current residuals. Bottom right: training and held-out squared error by number of trees. Currently ${m} of 60 trees; train error ${D.Ltr[m].toFixed(3)}, held-out error ${D.Lva[m].toFixed(3)}.`}
         />
-        <CanvasTip tip={tip} width={W} height={H} />
+        <CanvasTip tip={tip} width={W} height={H} toPercent={toPercent} />
       </div>
       <div className="fig-controls fig-controls-rule gb-controls">
         <button

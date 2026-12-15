@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CanvasTip, ViewControls } from '../components/FigureKit'
 import { pointInPoly, useOrbit, useTip, type Tip, type View } from '../lib/orbit'
-import { FONT, line, polyPath, text, useCanvasFigure } from '../lib/canvas'
+import { FONT, fitSize, line, polyPath, text, useCanvasFigure } from '../lib/canvas'
 import { prefersReducedMotion, useReducedMotion } from '../lib/motion'
+import { C, shade as lit, useTheme } from '../lib/theme'
 
 /** SPEC §5 cancel-position model: where an L2 size decrease removes phantom volume. */
 export type CancelModel = 'front' | 'uniform' | 'back'
@@ -154,10 +155,10 @@ class QueueSim {
     }
     const sell = level === 4
     S.trade = { level, sell, size, age: 0 }
-    this.pushLog('TRADE', sell ? '#B4442C' : '#1F4E99', (sell ? 'sell ' : 'buy ') + size + ' lots hits ' + levelName(level))
+    this.pushLog('TRADE', sell ? C.ask : C.bid, (sell ? 'sell ' : 'buy ') + size + ' lots hits ' + levelName(level))
     if (fill) {
       S.filled = 1
-      this.pushLog('FILL', '#B4442C', 'our 3 lots at bid 1')
+      this.pushLog('FILL', C.ask, 'our 3 lots at bid 1')
     }
   }
 
@@ -190,7 +191,7 @@ class QueueSim {
     o.out = true
     o.size = 0
     const where = this.cancelModel === 'front' ? 'from the front' : this.cancelModel === 'back' ? 'from the back' : 'at random'
-    this.pushLog('CANCEL', '#4A4D55', s + ' lots ' + where + ', ' + levelName(i))
+    this.pushLog('CANCEL', C.ink3, s + ' lots ' + where + ', ' + levelName(i))
     return true
   }
 
@@ -204,7 +205,7 @@ class QueueSim {
     const q = this.S.L[i]
     if (this.occupancy(q) + s > 42) return false
     q.push(this.newOrder(s))
-    this.pushLog('ADD', '#4A4D55', s + ' lots joins back, ' + levelName(i))
+    this.pushLog('ADD', C.ink3, s + ' lots joins back, ' + levelName(i))
     return true
   }
 
@@ -317,29 +318,29 @@ function drawTowers(
     }
   }
 
-  ctx.fillStyle = '#FDFDFB'
+  ctx.fillStyle = C.paper
   ctx.fillRect(0, 0, W, H)
-  poly([P(-5.75, -1.0, 0), P(5.75, -1.0, 0), P(5.75, 0.95, 0), P(-5.75, 0.95, 0)], '#F4F3EE', '#E3E2DC', 1)
+  poly([P(-5.75, -1.0, 0), P(5.75, -1.0, 0), P(5.75, 0.95, 0), P(-5.75, 0.95, 0)], C.band, C.rule, 1)
   for (let i = 0; i < 10; i++) {
     const x = lx(i)
     const best = i === 4 || i === 5
-    poly([P(x - HW, -HW, 0), P(x + HW, -HW, 0), P(x + HW, HW, 0), P(x - HW, HW, 0)], null, best ? '#9A9DA4' : '#D3D1C9', 0.8)
+    poly([P(x - HW, -HW, 0), P(x + HW, -HW, 0), P(x + HW, HW, 0), P(x - HW, HW, 0)], null, best ? C.neutral : C.soft, 0.8)
   }
   const m1 = P(0, -1.0, 0)
   const m2 = P(0, 0.95, 0)
-  line(ctx, m1[0], m1[1], m2[0], m2[1], '#6B6E76', 0.8, [3, 3])
-  text(ctx, 'mid', m1[0], m1[1] + 18, { size: 11, fill: '#4A4D55', family: FONT.mono, anchor: 'middle' })
+  line(ctx, m1[0], m1[1], m2[0], m2[1], C.muted, 0.8, [3, 3])
+  text(ctx, 'mid', m1[0], m1[1] + 18, { size: 11, fill: C.ink3, family: FONT.mono, anchor: 'middle', minor: true })
 
   // FRONT / BACK axis
   const ab = P(-5.5, -HW, 0)
   const at = P(-5.5, -HW, 2.7)
-  line(ctx, ab[0], ab[1], ab[0], at[1] + 6, '#6B6E76', 1)
-  poly([[ab[0], at[1]], [ab[0] - 4, at[1] + 9], [ab[0] + 4, at[1] + 9]], '#6B6E76', null)
+  line(ctx, ab[0], ab[1], ab[0], at[1] + 6, C.muted, 1)
+  poly([[ab[0], at[1]], [ab[0] - 4, at[1] + 9], [ab[0] + 4, at[1] + 9]], C.muted, null)
   const tx = ab[0] - 10
-  text(ctx, 'FRONT', tx, ab[1] - 16, { size: 12, fill: '#16181D', weight: 600, ls: 0.06, anchor: 'end' })
-  text(ctx, 'fills first', tx, ab[1] - 1, { size: 12, fill: '#4A4D55', anchor: 'end' })
-  text(ctx, 'BACK', tx, at[1] + 6, { size: 12, fill: '#16181D', weight: 600, ls: 0.06, anchor: 'end' })
-  text(ctx, 'new orders join', tx, at[1] + 21, { size: 12, fill: '#4A4D55', anchor: 'end' })
+  text(ctx, 'FRONT', tx, ab[1] - 16, { size: 12, fill: C.ink, weight: 600, ls: 0.06, anchor: 'end' })
+  text(ctx, 'fills first', tx, ab[1] - 1, { size: 12, fill: C.ink3, anchor: 'end', minor: true })
+  text(ctx, 'BACK', tx, at[1] + 6, { size: 12, fill: C.ink, weight: 600, ls: 0.06, anchor: 'end' })
+  text(ctx, 'new orders join', tx, at[1] + 21, { size: 12, fill: C.ink3, anchor: 'end', minor: true })
 
   // towers, far to near
   const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].sort((u, v) => Math.abs(lx(v) - camX) - Math.abs(lx(u) - camX))
@@ -353,7 +354,7 @@ function drawTowers(
     const bid = i < 5
     const hue = bid ? 216 : 12
     const sat = bid ? 56 : 58
-    const stroke = bid ? 'hsl(216,50%,30%)' : 'hsl(12,55%,30%)'
+    const stroke = bid ? lit(216, 50, 30) : lit(12, 55, 30)
     let z0 = 0
     let lotsAhead = 0
     let pos = 0
@@ -380,20 +381,20 @@ function drawTowers(
         let w = 0.6
         let da: number[] | null = null
         if (o.ours) {
-          s = '#B4442C'
+          s = C.ask
           w = 1.6
           fill = o.filled
-            ? { top: 'hsl(12,58%,62%)', front: '#B4442C', right: 'hsl(12,58%,36%)', left: 'hsl(12,58%,42%)' }
-            : { top: 'hsl(12,80%,96%)', front: 'hsl(12,70%,90%)', right: 'hsl(12,60%,80%)', left: 'hsl(12,60%,84%)' }
+            ? { top: lit(12, 58, 62), front: C.ask, right: lit(12, 58, 36), left: lit(12, 58, 42) }
+            : { top: lit(12, 80, 96), front: lit(12, 70, 90), right: lit(12, 60, 80), left: lit(12, 60, 84) }
           if (!o.filled && o.flash > 0)
-            fill = { top: 'hsl(12,70%,84%)', front: 'hsl(12,60%,74%)', right: 'hsl(12,55%,62%)', left: 'hsl(12,55%,66%)' }
+            fill = { top: lit(12, 70, 84), front: lit(12, 60, 74), right: lit(12, 55, 62), left: lit(12, 55, 66) }
         } else if (o.out && !o.hit) {
-          fill = { top: '#F4F3EE', front: '#ECEBE6', right: '#E3E2DC', left: '#E6E5DF' }
-          s = '#8A8D94'
+          fill = { top: C.band, front: C.grid, right: C.rule, left: C.face }
+          s = C.neutralD
           da = [2, 2]
         } else {
           const d = o.flash > 0 || o.hit ? 26 : 0
-          const Lc = (base: number) => `hsl(${hue},${sat}%,${Math.round(base + tone - d)}%)`
+          const Lc = (base: number) => lit(hue, sat, Math.round(base + tone - d))
           fill = { top: Lc(86), front: Lc(70), right: Lc(57), left: Lc(63) }
         }
         for (const fc of faces) {
@@ -433,9 +434,10 @@ function drawTowers(
     const best = i === 4 || i === 5
     text(ctx, levelName(i), lp[0], lp[1] + 18, {
       size: 12,
-      fill: best ? '#16181D' : '#4A4D55',
+      fill: best ? C.ink : C.ink3,
       weight: best ? 600 : 400,
       anchor: 'middle',
+      minor: !best,
     })
   }
 
@@ -451,7 +453,7 @@ function drawTowers(
     const p2 = P(xe, yy, 0)
     const dir = T.sell ? -1 : 1
     const lp = P(0, yy, 0)
-    const col = T.sell ? '#B4442C' : '#1F4E99'
+    const col = T.sell ? C.ask : C.bid
     ctx.globalAlpha = T.age < 10 ? 1 : Math.max(0, 1 - (T.age - 10) / 6)
     line(ctx, p1[0], p1[1], p2[0], p2[1], col, 1.5)
     poly([[p2[0] + dir * 2, p2[1]], [p2[0] - dir * 7, p2[1] - 4], [p2[0] - dir * 7, p2[1] + 4]], col, null)
@@ -464,10 +466,10 @@ function drawTowers(
   const our = ourOrder as Order | null
   if (anchor && our) {
     const [ax, ay] = anchor
-    line(ctx, ax + 3, ay, ax + 16, ay, '#B4442C', 1)
+    line(ctx, ax + 3, ay, ax + 16, ay, C.ask, 1)
     ctx.beginPath()
     ctx.arc(ax + 3, ay, 2, 0, Math.PI * 2)
-    ctx.fillStyle = '#B4442C'
+    ctx.fillStyle = C.ask
     ctx.fill()
     const tx2 = ax + 20
     if (filledPhase) {
@@ -475,20 +477,20 @@ function drawTowers(
       ctx.globalAlpha = Math.max(0, 1 - Math.min(S.filled, 14) / 14)
       ctx.beginPath()
       ctx.arc(ax + 3, ay, ring, 0, Math.PI * 2)
-      ctx.strokeStyle = '#B4442C'
+      ctx.strokeStyle = C.ask
       ctx.lineWidth = 1
       ctx.stroke()
       ctx.globalAlpha = 1
-      text(ctx, 'FILLED', tx2, ay + 6, { size: 17, fill: '#B4442C', weight: 500, ls: 0.06, family: FONT.mono })
+      text(ctx, 'FILLED', tx2, ay + 6, { size: 17, fill: C.ask, weight: 500, ls: 0.06, family: FONT.mono })
     } else {
-      text(ctx, 'our order', tx2, ay + 1, { size: 13, fill: '#B4442C', weight: 600 })
+      text(ctx, 'our order', tx2, ay + 1, { size: 13, fill: C.ask, weight: 600 })
     }
     const sub = filledPhase
       ? our.orig + ' lots'
       : our.size < our.orig
         ? our.size + '/' + our.orig + ' left'
         : our.orig + ' lots'
-    text(ctx, sub, tx2, ay + (filledPhase ? 21 : 15), { size: 11, fill: '#B4442C', family: FONT.mono })
+    text(ctx, sub, tx2, ay + (filledPhase ? 21 : 15), { size: 11, fill: C.ask, family: FONT.mono, minor: true })
   }
 
   // volume ahead of us
@@ -510,27 +512,27 @@ function drawTowers(
     nAhead = 0
   }
   const prog = S.ahead0 > 0 ? Math.max(0, Math.min(1, 1 - ahead / S.ahead0)) : 1
-  text(ctx, 'VOLUME AHEAD OF US', 24, 38, { size: 12, fill: '#6B6E76', weight: 500, ls: 0.06 })
-  text(ctx, String(ahead), 24, 80, { size: 36, fill: '#16181D', family: FONT.mono })
-  ctx.font = `400 36px ${FONT.mono}`
+  text(ctx, 'VOLUME AHEAD OF US', 24, 38, { size: 12, fill: C.muted, weight: 500, ls: 0.06 })
+  text(ctx, String(ahead), 24, 80, { size: 36, fill: C.ink, family: FONT.mono })
+  ctx.font = `400 ${fitSize(36)}px ${FONT.mono}`
   const aw = ctx.measureText(String(ahead)).width
-  text(ctx, ahead === 1 ? 'lot' : 'lots', 24 + aw + 8, 80, { size: 15, fill: '#3D4048', family: FONT.mono })
-  line(ctx, 24, 96, 264, 96, '#E3E2DC', 3)
-  line(ctx, 24, 96, 24 + 240 * (filledPhase ? 1 : prog), 96, '#B4442C', 3)
+  text(ctx, ahead === 1 ? 'lot' : 'lots', 24 + aw + 8, 80, { size: 15, fill: C.ink2, family: FONT.mono })
+  line(ctx, 24, 96, 264, 96, C.rule, 3)
+  line(ctx, 24, 96, 24 + 240 * (filledPhase ? 1 : prog), 96, C.ask, 3)
   text(
     ctx,
     filledPhase ? 'filled: 3 lots at bid 1' : nAhead + (nAhead === 1 ? ' order' : ' orders') + ' ahead, drains front-first',
     24,
     118,
-    { size: 12, fill: '#4A4D55', family: FONT.mono },
+    { size: 12, fill: C.ink3, family: FONT.mono, minor: true },
   )
 
   // order-flow log
-  text(ctx, 'ORDER FLOW, NEWEST FIRST', 808, 38, { size: 12, fill: '#6B6E76', weight: 500, ls: 0.06 })
+  text(ctx, 'ORDER FLOW, NEWEST FIRST', 808, 38, { size: 12, fill: C.muted, weight: 500, ls: 0.06, minor: true })
   S.log.forEach((e, k) => {
     const y = 60 + k * 19
-    text(ctx, e.k, 808, y, { size: 12, fill: e.kc, family: FONT.mono })
-    text(ctx, e.txt, 872, y, { size: 12, fill: k === 0 ? '#16181D' : '#4A4D55', family: FONT.mono })
+    text(ctx, e.k, 808, y, { size: 12, fill: e.kc, family: FONT.mono, minor: true })
+    text(ctx, e.txt, 872, y, { size: 12, fill: k === 0 ? C.ink : C.ink3, family: FONT.mono, minor: true })
   })
 }
 
@@ -541,6 +543,7 @@ const MODELS: { k: CancelModel; label: string; note: string }[] = [
 ]
 
 export default function QueueTowers3D() {
+  useTheme()
   const reduced = useReducedMotion()
   // `auto` = random order flow. Reduced motion starts with it off, on a static,
   // representative frame 40 steps in (as in the mockup).
@@ -701,11 +704,11 @@ export default function QueueTowers3D() {
           in line.{' '}
           <span className="swatches">
             <span>
-              <i className="sw" style={{ background: 'hsl(216,56%,57%)' }} />
+              <i className="sw" style={{ background: lit(216, 56, 57) }} />
               bids
             </span>
             <span>
-              <i className="sw" style={{ background: 'hsl(12,58%,57%)' }} />
+              <i className="sw" style={{ background: lit(12, 58, 57) }} />
               asks
             </span>
             <span>
