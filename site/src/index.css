@@ -495,11 +495,7 @@ sup {
   letter-spacing: -0.03em;
   color: var(--ink);
 }
-.result-notes {
-  display: grid;
-  gap: var(--s-3);
-}
-.result-notes p {
+.result > p {
   font-size: 15px;
   color: var(--ink-2);
 }
@@ -1429,9 +1425,6 @@ sup {
   font-size: 12px;
   color: var(--muted);
   overflow-wrap: anywhere;
-}
-.dev-wait {
-  min-height: 900px;
 }
 .figure + .pract .pract-body {
   max-width: none;

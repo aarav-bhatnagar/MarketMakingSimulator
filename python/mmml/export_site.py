@@ -176,8 +176,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--results", type=Path, default=REPO / "results")
     ap.add_argument("--out", type=Path, default=REPO / "site" / "public" / "data")
+    ap.add_argument("--studies", action="store_true", help="also export the development studies (off: the site shows only results worth reporting)")
     a = ap.parse_args(argv)
-    files = build(a.results, STUDIES)
+    files = build(a.results, STUDIES if a.studies else [])
     write(files, a.out)
     for rel in files:
         print(f"{rel}: {(a.out / rel).stat().st_size / 1024:.0f} KB")

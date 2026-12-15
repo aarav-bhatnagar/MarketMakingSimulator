@@ -13,7 +13,7 @@ import { createServer } from 'vite'
 import { checkResults } from './check-results.mjs'
 
 const site = resolve(fileURLToPath(import.meta.url), '../..')
-const real = JSON.parse(readFileSync(join(site, 'public/data/results.json'), 'utf8'))
+const real = JSON.parse(readFileSync(join(site, 'scripts/fixtures/data/results.json'), 'utf8'))
 
 const run_id = '20990101T000000Z_fixture'
 const iv = (value, half) => ({ value, lo: value - half, hi: value + half, level: 0.95 })
@@ -40,10 +40,11 @@ if (at > 0) {
 
 // --- the guard
 checkResults(join(site, 'public'))
+checkResults(join(site, 'scripts/fixtures'))
 const tmp = mkdtempSync(join(tmpdir(), 'results-'))
 const series = real.studies[0].series.BTCUSDT
 const withCopy = (file, edit) => {
-  cpSync(join(site, 'public/data'), join(tmp, 'data'), { recursive: true })
+  cpSync(join(site, 'scripts/fixtures/data'), join(tmp, 'data'), { recursive: true })
   const p = join(tmp, 'data', file)
   const x = file === 'extra.json' ? {} : JSON.parse(readFileSync(p, 'utf8'))
   edit(x)
@@ -88,7 +89,7 @@ try {
   assert.ok(!html(FinalResults, { results: fixture, stage: 'development' }).includes('1.78'), 'stages are kept apart')
   console.log('components: pending without data, every fixture number with data')
 
-  // The heading on the Evaluation page and the note on the landing page state this finding.
+  // The heading of the development section, shown only when a study is published, states this finding.
   const study = real.studies.find((x) => x.id === 'as1')
   assert.deepEqual(study.cells.filter((c) => c.min_fills >= study.fill_floor && c.mean.net > 0), [])
   assert.match(html(Finding, { study }), /and none of them/)

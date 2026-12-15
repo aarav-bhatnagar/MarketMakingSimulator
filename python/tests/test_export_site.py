@@ -10,7 +10,7 @@ from mmml import export_site as es
 from mmml.tune import MIN_FILLS_PER_DAY
 
 REPO = Path(__file__).resolve().parents[2]
-DATA = REPO / "site" / "public" / "data"
+FIXTURE = REPO / "site" / "scripts" / "fixtures" / "data"
 COLS = ["cell", "symbol", "date", "extra_bps", "gamma_bp", "requote_bps", "max_age_ms", "mid_ticks", "status", "run_id",
         "net", "fills", "spread_capture", "inventory", "maker_fees", "eod_exit"]
 
@@ -87,7 +87,7 @@ def test_same_schema_version_and_floor_everywhere():
 
 def test_committed_data_match_the_summary():
     """Every row of both tables in results/summary/dev_tuning_as.md equals the published setting."""
-    study = next(s for s in json.loads((DATA / "results.json").read_text(encoding="utf-8"))["studies"] if s["id"] == "as1")
+    study = next(s for s in json.loads((FIXTURE / "results.json").read_text(encoding="utf-8"))["studies"] if s["id"] == "as1")
     cells = {(c["symbol"], c["width_bps"], c["gamma_per_bp"], c["requote_bps"], c["max_age_s"]): c for c in study["cells"]}
     num = lambda s: float(s.replace(",", ""))  # noqa: E731
     symbol, seen = None, 0

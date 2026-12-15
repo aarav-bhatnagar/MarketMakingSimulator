@@ -33,21 +33,17 @@ export function Evaluation() {
           { v: '10,000', k: 'paired bootstrap resamples, planned' },
         ]}
       />
-      <section id="development" aria-labelledby="dev-h" aria-busy={res === null}>
-        <div className="dsec">
-          <h2 id="dev-h">
-            No setting that trades enough was profitable <span className="tag">Development data</span>
-          </h2>
-          {study && <Finding study={study} />}
-        </div>
-        {study ? (
-          <DevResults study={study} />
-        ) : (
-          <div className="fig-placeholder dev-wait" role={res ? 'alert' : undefined}>
-            <span>{res ? 'Could not load data/results.json.' : 'Loading results…'}</span>
+      {study && (
+        <section id="development" aria-labelledby="dev-h">
+          <div className="dsec">
+            <h2 id="dev-h">
+              No setting that trades enough was profitable <span className="tag">Development data</span>
+            </h2>
+            <Finding study={study} />
           </div>
-        )}
-      </section>
+          <DevResults study={study} />
+        </section>
+      )}
       {data && [...data.comparisons, ...data.ablations].some((c) => c.stage === 'development') && (
         <section aria-labelledby="dml-h">
           <h2 id="dml-h">
@@ -75,8 +71,8 @@ export function Evaluation() {
             <Term k="bootstrap">block bootstrap</Term> resamples runs of consecutive minutes instead.
           </p>
         </div>
-        <Figure n="4.3" illustrative caption="A stationary block bootstrap on 240 synthetic minutes. Change the block length and compare the interval width.">
-          <LazyFigure ratio={2} label="Figure 4.3">
+        <Figure n={study ? '4.3' : '4.1'} illustrative caption="A stationary block bootstrap on 240 synthetic minutes. Change the block length and compare the interval width.">
+          <LazyFigure ratio={2} label={study ? 'Figure 4.3' : 'Figure 4.1'}>
             <BootstrapAnimation />
           </LazyFigure>
         </Figure>
