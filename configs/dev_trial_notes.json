@@ -1,0 +1,33 @@
+{
+ "dev_days": {
+  "20241201": "d1. Training day of every development model; simulator debugging and smoke runs; AS tuning.",
+  "20250101": "d2. Training day of every development model; AS tuning; check of the basis-point settings.",
+  "20250201": "d3. Used for development: early stopping and hyperparameter choice of every development model, AS tuning, and the AS against AS+ML comparisons. Not held out.",
+  "20250301": "d4. Used for development: evaluation day of every development model, AS tuning, the AS against AS+ML comparisons and the signal check. Seen many times, so no result on it is out of sample."
+ },
+ "purposes": {
+  "dev-lgbm-*s": "Signal study: LightGBM with all features at the horizon in the name, trained on d1-d2, early stopping on d3, evaluated on d4",
+  "dev-ridge-*s": "Signal study: ridge regression as the linear reference, same split",
+  "dev-lgbm-1s-obi": "Signal study: LightGBM with order-book imbalance only, same split",
+  "dev-lgbm-1s-shuffle": "Negative control: LightGBM on permuted labels, same split",
+  "smoke1h_*": "Simulator smoke run on one hour, default settings",
+  "smokeday_*": "Simulator smoke run on a whole day, default settings",
+  "before_*": "Reference run before the M5 audit fixes",
+  "after_*": "The same run after the M5 audit fixes",
+  "fm1500_*": "Check of the fill_matched search with a target of 1500 fills",
+  "fm3000_*": "Check of the fill_matched search with a target of 3000 fills",
+  "tune-as1*": "AS tuning study: extra half-spread, gamma, requote threshold and quote age on d1-d4",
+  "ml-first-look*": "AS against AS+ML at matched widths over alpha, on d3 and d4",
+  "defensive-ml*": "Signal used only to widen the threatened side (beta), horizons 1 s, 5 s and 30 s, on d3 and d4",
+  "bp-check-*": "Check that settings in basis points and in ticks give the same run",
+  "signal-validity_*": "Independent recomputation of obi_1 and the label from raw events"
+ },
+ "not_kept": [
+  {
+   "run_id": "20261215T012150Z_as_default_BTCUSDT_20241201",
+   "symbols": ["BTCUSDT"],
+   "days": [20241201],
+   "purpose": "First AS smoke run, 90 minutes, default settings (docs/PROJECT.md section 7). The run directory was not kept"
+  }
+ ]
+}

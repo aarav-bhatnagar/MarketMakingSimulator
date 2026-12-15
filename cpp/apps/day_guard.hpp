@@ -305,7 +305,8 @@ inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::str
         json pre, sel;
         if (!load_frozen_json("prereg", rq.prereg_path, "mmsim-prereg-1", pre, plan.prereg_sha256, err)) return false;
         for (const char* key : {"test_days", "primary_config", "grids", "horizon_us", "model_latency_us",
-                                "order_notional", "q_max_units", "k_method", "primary_metric", "ablations"})
+                                "order_notional", "q_max_units", "k_method", "primary_metric", "ablations", "model",
+                                "claim", "sim_seeds", "dev_days", "dev_trials"})  // the last five: mmml.prereg
             if (!pre.contains(key) || pre[key].is_null()) return fail(std::string("prereg: missing ") + key);
         for (const char* key : {"test_days", "primary_config", "grids"})
             if (!pre[key].is_object() || pre[key].empty())
@@ -507,7 +508,8 @@ private:
 // - stage "validation": the day's test runs with passed checks must be there for both primary
 //   strategies (as, as_ml) and for this line's own ablation and strategy. A day can therefore
 //   not be tuned on before it is tested. For the same reason the selection of a day cannot
-//   change any more once the day has validation lines. TestLedger.check has the first rule too.
+//   change any more, and no further selection can appear, once the day has validation lines.
+//   TestLedger.check has the first rule too.
 // - arm fill_matched: the target must be the fill count of the latest finished AS + ML run
 //   of the day with the same ablation and selection file.
 inline bool check_ledger(const std::string& path, const nlohmann::json& line, int& n_previous, std::string& err) {
@@ -526,7 +528,7 @@ inline bool check_ledger(const std::string& path, const nlohmann::json& line, in
         err = "cannot read the test ledger " + path;
         return false;
     }
-    bool selection_changed = false, tuned_on = false;
+    bool selection_changed = false, selection_seen = false, tuned_on = false;
     std::string text;
     for (int n = 1; std::getline(in, text); ++n) {
         if (is_blank(text)) continue;
@@ -559,15 +561,21 @@ inline bool check_ledger(const std::string& path, const nlohmann::json& line, in
         if (e["stage"] != line.at("stage") || e["symbol"] != line.at("symbol") || e["day"] != line.at("day")) continue;
         if (e.contains("sim_index") && e["sim_index"] != 0) continue;
         if (e["exp_id"] == line.at("exp_id")) ++n_previous;
-        if (e.contains("selection") && line.contains("selection") && e["selection"] == line["selection"] &&
-            e.value("selection_sha256", json()) != line.value("selection_sha256", json()))
-            selection_changed = true;
+        if (e.contains("selection") && line.contains("selection") && e["selection"] == line["selection"]) {
+            selection_seen = true;
+            if (e.value("selection_sha256", json()) != line.value("selection_sha256", json())) selection_changed = true;
+        }
     }
     const std::string what = line.at("symbol").get<std::string>() + " " + line.at("day").dump();
     const json& why = line.at("rerun_reason");
     const bool reason = why.is_string() && !is_blank(why.get<std::string>());
     if (selection_changed && tuned_on) {
         err = "selection_sha256: the selection file changed after " + what + " was used for tuning";
+        return false;
+    }
+    // Also an ablation's first selection: it could have been made with the day's tuning results.
+    if (tuned_on && !selection_seen && line.at("stage") == "simulate" && line.contains("selection")) {
+        err = "selection: " + line["selection"].dump() + " was first used after " + what + " was used for tuning";
         return false;
     }
     if (n_previous > 0 && !reason) {

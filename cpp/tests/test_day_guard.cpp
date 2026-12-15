@@ -157,6 +157,42 @@ TEST_CASE("day_guard: a day is tuned on only after its test runs, as in Python")
     CHECK(err.find("slow/as_ml") != std::string::npos);
 }
 
+TEST_CASE("day_guard: no new selection for a day that was tuned on") {
+    const TmpDir t;
+    const std::string path = (t.p / "ledger.jsonl").string();
+    std::string err;
+    const auto add = [&](const char* exp, const char* stage, const char* ablation, json selection, json sha, int day) {
+        json l = line(exp);
+        l["stage"] = stage;
+        l["day"] = day;
+        l["arm"] = "as";
+        l["strategy"] = "as";
+        l["ablation"] = ablation;
+        l["selection"] = std::move(selection);
+        l["selection_sha256"] = std::move(sha);
+        return app::record_ledger(path, l, err);
+    };
+    const auto result = [&](const char* strategy) {
+        json l = line("r");
+        l.update(json{{"stage", "result"}, {"arm", "as"}, {"ablation", "primary"}, {"strategy", strategy}, {"checks_ok", true}});
+        return app::append_ledger(path, l, err);
+    };
+    REQUIRE(add("p", "simulate", "primary", "primary", "s1", 20250401));
+    REQUIRE(add("early", "simulate", "early", "early", "s2", 20250401));  // before any tuning on the day
+    REQUIRE(result("as"));
+    REQUIRE(result("as_ml"));
+    REQUIRE(add("v", "validation", "primary", "primary", nullptr, 20250401));
+
+    CHECK_FALSE(add("late", "simulate", "late", "late", "s3", 20250401));
+    CHECK(err.find("selection: \"late\" was first used after TEST 20250401") != std::string::npos);
+    CHECK_FALSE(add("early2", "simulate", "early", "early", "s4", 20250401));
+    CHECK(err.find("changed after") != std::string::npos);
+    // Selections from before the tuning still serve other ablations, and other days are open.
+    CHECK(add("slow", "simulate", "slow", "primary", "s1", 20250401));
+    CHECK(add("early3", "simulate", "early", "early", "s2", 20250401));
+    CHECK(add("late", "simulate", "late", "late", "s3", 20250501));
+}
+
 TEST_CASE("day_guard: ledger append, lock and directory") {
     const TmpDir t;
     std::string err;

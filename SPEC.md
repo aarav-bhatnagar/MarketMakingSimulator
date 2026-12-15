@@ -341,9 +341,9 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
 
 ### 7.1 Dev days, pre-registration and the test ledger (A1-B4, A1-B5)
 
-- **Dev days.** Days `d_1 … d_4` of each symbol are never test days. All development (fill debugging, feature choice, `h`, grids, `q_max`, order size, σ half-life, τ, the k method, model latency) uses only those days.
-- **Pre-registration.** Before the first test-day run, `configs/prereg.json` is frozen and its hash is recorded in every run dir. It lists the day list, the primary configuration, the grids of both arms, the model latency, order size, `q_max`, the k method and the primary metric.
-- **Primary comparison.** Exactly one comparison carries the headline claim and its CI: h = 1 s, full features, LightGBM, no spread skew, base fees, 5 ms entry latency. Every ablation is secondary and reported with Holm-adjusted p-values or without significance language. The site's results explorer is labelled "test-day sensitivity, not used for selection".
+- **Dev days.** Days `d_1 … d_4` of each symbol are the fixed dates 2024-12-01, 2025-01-01, 2025-02-01 and 2025-03-01, never positions in a file list: a missing file or another `--min-test-index` stops the run. They are never test days. All four were used for development. `d_3` served for early stopping, hyperparameters and strategy comparisons, and `d_4` for evaluating every development model and for the same comparisons, so neither counts as held out. All development (fill debugging, feature choice, `h`, grids, `q_max`, order size, σ half-life, τ, the k method, model latency) uses only those days.
+- **Pre-registration.** Before the first test-day run, `configs/prereg.json` is frozen and its hash is recorded in every run dir. It lists the day list, the primary configuration, the model configuration (with its hyperparameters and seed), the grids of both arms, the simulation seeds, the claim rule, every development trial, the model latency, order size, `q_max`, the k method and the primary metric.
+- **Primary comparison.** Exactly one comparison carries the headline claim and its CI: h = 1 s, full features, LightGBM, no spread skew, base fees, 5 ms entry latency. The claim needs **both** tests: the lower end of the 95% studentized block-bootstrap interval of ΔSharpe (§8) is above 0, **and** the exact one-sided Wilcoxon signed-rank test on the daily ΔPnL values (one per calendar date, 8 dates) has p at or below the registered limit (at most 0.05). If only one holds, the result is reported as not established. Every other variant (model, horizon, feature set, latency, fees, seed) is an ablation: secondary, listed in the prereg, and reported with Holm-adjusted p-values over all listed ablations or without significance language. The site's results explorer is labelled "test-day sensitivity, not used for selection".
 - **Test ledger.** `results/test_ledger.jsonl` gets a line every time a test day is simulated, including re-runs after bug fixes. The README reports the count of `simulate` uses; tuning runs (`validation` lines) are counted apart.
 - **Enforcement** (`cpp/apps/day_guard.hpp`, `python/mmml/ml/splits.py`). The symbol and date come from the `.evt` header, never the file name.
   - **Unguarded runs:** the dev days of BTCUSDT and ETHUSDT (2024-12-01, 2025-01-01, 2025-02-01, 2025-03-01), and the generated demo market (exactly symbol `SYNTHETIC`, date 20000101), which is neither a dev day nor a test day. Any other symbol or date is a test day.
@@ -362,10 +362,16 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
     - the prereg has a later test day for the symbol;
     - the ledger holds a `result` line with passed checks of the day's test run for both primary strategies (`as` and `as_ml`, ablation `primary`), and for the run's own ablation and strategy. A day can therefore not be tuned on before it is tested. A started but unfinished run is not enough, and no `--rerun-reason` overrides this;
     - the line is logged with `stage` = `validation`. The model hash is logged but not checked, because no selection names the model yet.
-    - Once a day has `validation` lines, its own selection file can no longer change, whatever the reason.
+    - Once a day has `validation` lines, its own selection files can no longer change, and an ablation's selection that was not used on the day before cannot appear, whatever the reason. Ablations with their own selection must therefore run on a day before anything is tuned on it.
     - Dev days are tuned on without this stage, and it is refused there. `TestLedger.check` applies the same ledger rule in Python.
   - **Dev ledger** (`results/dev_ledger.jsonl`): `walkforward` runs whose folds all evaluate dev days use it by default. It accepts only dev days, and its `prereg_sha256` is always null, also once a pre-registration exists: development is not bound by it. Such a run cannot write to the test ledger, a run on test days cannot write to the dev ledger, and one run cannot mix both. `mmsim` does not log dev days.
-  - `execsmoke` refuses every test day. The browser build loads only the symbol `SYNTHETIC`. `walkforward` refuses to use `results/test_ledger.jsonl` when there is no pre-registration.
+  - **Signal runs** (`walkforward`) on test days are refused unless all of this holds:
+    - the ledger is the official one, in the main checkout, and the git tree is clean. Only generated symbols (`SYN...`, files whose `featdump_version` starts with `synthetic`) may use another ledger;
+    - model, horizon, features, objective, hyperparameters, seed and all other training settings equal the prereg's `model`, or the ablation named with `--ablation`. The hyperparameters are read from the prereg, not tuned again;
+    - the feature days are exactly the dev days plus the prereg's `test_days`;
+    - `exp_id` is `sig-` plus 16 hex digits of the SHA-256 of that model configuration. A name cannot be chosen, so it cannot hide a repeat.
+  - **Test-day prediction metrics are withheld.** `walkforward` writes the `.sig` files and neither prints nor stores IC, R², hit rate or validation loss of a test day, also when it is a later fold's validation day, until the ledger holds `result` lines with passed checks of both primary strategies on that day. `walkforward --score RUN_DIR` then computes them from the stored `.sig` files.
+  - `execsmoke` refuses every test day. The browser build loads only the symbol `SYNTHETIC`.
 - **Pre-registration file** (`configs/prereg.json`, schema `mmsim-prereg-1`):
 
 | Key | Value |
@@ -375,9 +381,14 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
 | `primary_config` | The complete `mmsim` config (see `configs/as_default.json`) without `name`, `arm`, the five tuned fields (in either unit) and `fill_matched.target_fills` |
 | `grids` | `{"as": [point, ...], "as_ml": [point, ...]}`. A point holds exactly the five tuned fields, in one unit throughout. Both lists have the same number of distinct points and at least two widths; `as` has `alpha = beta = 0`; every `as_ml` point with `alpha = beta = 0` is in `as`. Checked by `check_grids` (C++) and `check_grid_parity` (`python/mmml/prereg.py`) on a shared fixture |
 | `horizon_us` | Label horizon of the primary model |
+| `model` | Complete configuration of the primary model, exactly these keys: `model`, `objective`, `features` (list), `hparams` (fixed, chosen on dev days), `seed`, `num_threads`, `max_rounds`, `early_stopping_rounds`, `label_scale`, `huber_delta_sd`, `winsor_q`, `train_stride`, `control`, `pool` |
+| `claim` | `{"rule": "both", "bootstrap_ci_level": 0.95, "wilcoxon_max_p": p, "ablations": "holm"}` with 0 < p ≤ 0.05 |
+| `sim_seeds` | List of simulation seeds: first the `seed` of `primary_config` (the headline), then those of the seed ablations |
+| `dev_days` | `{"YYYYMMDD": text}`: what each of the four dev days was used for |
+| `dev_trials` | Every development trial: `[{"run_id", "kind", "purpose", "symbols", "days", "n_runs", "runs", "failures"}, ...]`. `python -m mmml.dev_trials` generates this and `dev_days` from `results/dev_runs/`, the dev ledger and `configs/dev_trial_notes.json`; `--check PREREG` reports a difference. A trial without a purpose is an error |
 | `model_latency_us`, `order_notional`, `q_max_units` | Must equal the values in `primary_config` |
 | `k_method`, `primary_metric` | Text |
-| `ablations` | `{name: {"config": patch, "selection": name, "horizon_us": N}}`; every key is optional. `config` is a JSON merge patch on `primary_config` and may not set a tuned field. `selection` (default `"primary"`) names the selection the ablation uses. With its own `selection` it may have its own `grids` (same rules) |
+| `ablations` | `{name: {"config": patch, "selection": name, "horizon_us": N, "model": patch}}`; every key is optional. `model` replaces keys of the primary `model`. All variants that share a selection must have the same model and horizon, so another model needs its own `selection`. `config` is a JSON merge patch on `primary_config` and may not set a tuned field. `selection` (default `"primary"`) names the selection the ablation uses. With its own `selection` it may have its own `grids` (same rules) |
 
 - **Selection file** (one per symbol, fold and selection name; schema `mmsim-selection-1`), written after tuning on `d_{i−1}` and before the test day is run:
 
@@ -420,7 +431,7 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
   - the config JSON;
   - the git commit hash;
   - the engine version;
-  - the input file hashes: a full-file hash of every `.evt`/`.sig`/feature file (computed once and stored in the sidecar), plus the converter's git hash (A1-S11);
+  - the input file hashes: a full-file hash of every `.evt`/`.sig`/feature file, plus the converter's git hash (A1-S11). Python uses BLAKE2b, cached by size and modification time in `data/hashes.json`; `mmsim` uses SHA-256, cached next to the `.evt`;
   - the outputs.
 - README and site numbers are filled **only** from such a run directory, and the run ID is cited next to the number.
 - Seeds are fixed. Run `bench` on AC power with other heavy apps closed, and report the CPU model (AMD Ryzen AI 9 HX 370) and the compiler (MSVC 14.52 `/O2`).

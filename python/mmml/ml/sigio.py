@@ -145,7 +145,7 @@ def from_run(run_dir: Path, out_dir: Path | None = None,
              model_latency_us: int = DEFAULT_MODEL_LATENCY_US) -> list[dict]:
     """Re-wrap a walk-forward run's v1 ``.sig`` files (val + test per fold) as v2 with model
     metadata. Checks each source against the hash recorded in its fold json first."""
-    from .rundir import file_hash, write_json
+    from .rundir import file_hash, matches_hash, write_json
 
     run_dir = Path(run_dir)
     out_dir = Path(out_dir) if out_dir else run_dir / "sig_v2"
@@ -170,8 +170,7 @@ def from_run(run_dir: Path, out_dir: Path | None = None,
         model_id = mpath.stem
         for role, date in (("val", val), ("test", test)):
             src = src_dir / f"{s}_{date}.{role}.sig"
-            want = rec["sig"][role]["sha256_head_tail_1mb"]
-            if file_hash(src)["sha256_head_tail_1mb"] != want:
+            if not matches_hash(src, rec["sig"][role]):
                 raise ValueError(f"{src}: hash differs from {fp.name}")
             m, r = read_sig_any(src)
             if (m.date, m.symbol) != (date, s):

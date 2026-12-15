@@ -3,8 +3,9 @@
 For sorted days d_1..d_N (1-based) and each test day d_i with i >= min_test_index (default 5):
 train on d_1..d_{i-2} (expanding), validate on d_{i-1}, test on d_i.
 
-Days d_1..d_{min_test_index-1} (d_1..d_4 by default) are DEV days (SPEC 7.1): they are
-never test days, and global hyperparameters are chosen on them only.
+The first four days must be exactly the fixed ``DEV_DATES`` (SPEC 7.1). They are never test
+days, and global hyperparameters are chosen on them only. A missing file therefore stops the
+run; it cannot move a later day into the development set.
 
 ``TestLedger`` enforces "a test day is touched exactly once" via the append-only
 ``results/test_ledger.jsonl``. The line is written *before* the test day's features are
@@ -22,6 +23,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+# d1-d4 of the study, the same dates as kDevDays in cpp/apps/day_guard.hpp (a test compares them).
+DEV_SYMBOLS = ("BTCUSDT", "ETHUSDT")
+DEV_DATES = (20241201, 20250101, 20250201, 20250301)
+
+
+def is_dev_day(symbol: str, day: int) -> bool:
+    return symbol in DEV_SYMBOLS and int(day) in DEV_DATES
+
+
+def is_synthetic_symbol(symbol: str) -> bool:
+    """Generated feature files for tests. Every other symbol counts as real."""
+    return symbol.startswith("SYN")
+
+
 @dataclass(frozen=True)
 class Fold:
     test_index: int  # 1-based i
@@ -36,18 +51,25 @@ def walk_forward_folds(dates: list[int], min_test_index: int = 5) -> list[Fold]:
     ds = sorted(dates)
     if len(set(ds)) != len(ds):
         raise ValueError("duplicate dates")
+    dev = dev_days(ds, min_test_index)
     folds = []
     for i in range(min_test_index, len(ds) + 1):  # 1-based test index
         f = Fold(i, tuple(ds[: i - 2]), ds[i - 2], ds[i - 1])
         assert f.val_date < f.test_date and all(d < f.val_date for d in f.train_dates)
-        assert f.test_date not in dev_days(ds, min_test_index), "a dev day can never be a test day"
+        assert f.test_date not in dev, "a tuning day can never be evaluated"
         folds.append(f)
     return folds
 
 
 def dev_days(dates: list[int], min_test_index: int = 5) -> tuple[int, ...]:
-    """d_1..d_{min_test_index-1}: development days, never test days."""
-    return tuple(sorted(dates)[: min_test_index - 1])
+    """The days on which hyperparameters are chosen: all four dev days for a test run
+    (``min_test_index`` 5), or the ones before the evaluated dev day for a dev run (3 or 4)."""
+    ds = tuple(sorted(int(d) for d in dates))
+    if ds[:4] != DEV_DATES:
+        raise ValueError(f"the first four days must be the dev days {DEV_DATES}, got {ds[:4]} (SPEC 7.1)")
+    if not 3 <= min_test_index <= 5:
+        raise ValueError(f"min_test_index {min_test_index}: must be 3, 4 or 5; a later value would tune on test days")
+    return ds[: min_test_index - 1]
 
 
 class TestDayReused(RuntimeError):
@@ -56,15 +78,6 @@ class TestDayReused(RuntimeError):
 
 class NotTestedYet(RuntimeError):
     """A day cannot be tuned on before its test runs have finished."""
-
-
-# d1-d4 of the study (kDevDays in cpp/apps/day_guard.hpp).
-DEV_SYMBOLS = ("BTCUSDT", "ETHUSDT")
-DEV_DATES = (20241201, 20250101, 20250201, 20250301)
-
-
-def is_dev_day(symbol: str, day: int) -> bool:
-    return symbol in DEV_SYMBOLS and int(day) in DEV_DATES
 
 
 class PreregChanged(RuntimeError):
@@ -120,10 +133,19 @@ class TestLedger:
         return [e for e in self.entries() if (e["exp_id"], e["stage"], e["symbol"], int(e["day"])) ==
                 (exp_id, stage, symbol, int(day)) and e.get("sim_index", 0) == 0]
 
+    def tested(self, symbol: str, day: int) -> set[tuple[str, str]]:
+        """(ablation, strategy) of the day's finished test runs (arm ``as``, checks passed)."""
+        return {(e.get("ablation"), e.get("strategy")) for e in self.entries()
+                if (e["stage"], e["symbol"], int(e["day"]), e.get("arm")) == ("result", symbol, int(day), "as")
+                and e.get("checks_ok") is True}
+
+    def primary_arms_tested(self, symbol: str, day: int) -> bool:
+        """Before this holds, no prediction metric of a test day may be shown (SPEC 7.1)."""
+        return {("primary", "as"), ("primary", "as_ml")} <= self.tested(symbol, day)
+
     def check(self, exp_id: str, symbol: str, day: int, stage: str = "signal", rerun_reason: str | None = None,
               prereg_sha256: str | None = None, strategy: str = "as", ablation: str = "primary"):
-        entries = self.entries()
-        for e in entries:
+        for e in self.entries():
             if e["prereg_sha256"] != prereg_sha256:
                 raise PreregChanged(f"prereg_sha256: this run has {prereg_sha256}, but {self.path} holds a line with "
                                     f"{e['prereg_sha256']} (run {e['run_id']}); the pre-registration is frozen")
@@ -134,10 +156,7 @@ class TestLedger:
                 f"(stage {stage}, ledger {self.path}); a test day is touched once - use a new exp_id, or pass "
                 f"an explicit rerun reason (it is logged)")
         if stage == "validation":
-            tested = {(e.get("ablation"), e.get("strategy")) for e in entries
-                      if (e["stage"], e["symbol"], int(e["day"]), e.get("arm")) == ("result", symbol, int(day), "as")
-                      and e.get("checks_ok") is True}
-            missing = {("primary", "as"), ("primary", "as_ml"), (ablation, strategy)} - tested
+            missing = {("primary", "as"), ("primary", "as_ml"), (ablation, strategy)} - self.tested(symbol, day)
             if missing:
                 raise NotTestedYet(f"{symbol} {day} cannot be tuned on before it is tested; {self.path} has no "
                                    f"finished test run of {', '.join('/'.join(m) for m in sorted(missing))}")

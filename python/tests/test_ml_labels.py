@@ -49,6 +49,33 @@ def test_day_labels_use_sidecar_gaps_and_tradable_return(tmp_path):
     np.testing.assert_allclose(yt, np.log(mid[lab.target_rows]) - np.log(mid[lab.rows + 1]), atol=1e-15)
 
 
+# The keys of a real featdump sidecar (featdump_version 1, BTCUSDT 2025-02-01); the numbers are made up.
+REAL_SIDECAR = {
+    "symbol": "BTCUSDT", "date": 20250201, "tick_size": 0.1, "lot_size": 0.001, "grid_ms": 100, "n_samples": 500,
+    "columns": list(CONTRACT_COLUMNS), "warmup_end_ts_us": 1738368000000000, "featdump_version": 1, "notes": "...",
+    "rv_half_life_s": 30.0, "engine_version": "0.0.1", "input": "x.evt", "n_events": 9, "n_valid": 490,
+    "first_book_ts_us": 1738368000000000, "snapshot_blocks": 2,
+    "snapshot_block_ts_us": [1738368000000000, 1738368020900000],
+    "gaps_us": [[1738368020007481, 1738368021089555]], "gap_total_s": 1.082074,
+    "reset_refill_end_ts_us": [1738368051000000], "rows_masked_by_gap": 10, "window_resets": 2,
+    "dup_snapshot_blocks": 0, "dup_snapshot_rows": 0, "trades_skipped_pre_book": 0, "ofi_updates": 9,
+    "bucket_gap_resets": 0, "compute_s": 1.0, "write_s": 0.1}
+
+
+def test_gaps_are_read_from_a_real_sidecar(tmp_path):
+    arr, _ = make_day("BTCUSDT", 20250201, n_rows=500, warmup_rows=0, invalid_frac=0)  # every row valid
+    d = load_day(write_day(tmp_path, arr, REAL_SIDECAR))
+    assert d.gaps.tolist() == REAL_SIDECAR["gaps_us"]
+    rows = day_labels(d, 1_000_000).rows.tolist()
+    # The gap lies in (200, 211). (T, T+10] touches it for T = 191..210.
+    assert rows == [*range(191), *range(211, 490)]
+    for key in ("gaps", None):  # an old or damaged sidecar must not pass as "no gaps"
+        meta = {k: v for k, v in REAL_SIDECAR.items() if k != "gaps_us"}
+        p = write_day(tmp_path / str(key), arr, meta | ({key: REAL_SIDECAR["gaps_us"]} if key else {}))
+        with pytest.raises(ValueError, match="gaps_us"):
+            load_day(p)
+
+
 def test_last_labelled_row_is_exactly_h_before_day_end():
     ts = np.arange(50, dtype=np.int64) * G
     lab = forward_log_return(ts, np.full(50, 7.0), np.ones(50), 10 * G, 0)

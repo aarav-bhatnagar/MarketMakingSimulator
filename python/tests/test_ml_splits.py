@@ -1,10 +1,11 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
 
-from mmml.ml.splits import (LEDGER_KEYS, DevLedger, NotTestedYet, PreregChanged, TestDayReused, TestLedger,
-                            walk_forward_folds)
+from mmml.ml.splits import (DEV_DATES, LEDGER_KEYS, DevLedger, NotTestedYet, PreregChanged, TestDayReused, TestLedger,
+                            dev_days, walk_forward_folds)
 
 LEDGER_FIXTURE = Path(__file__).resolve().parents[2] / "cpp" / "tests" / "fixtures" / "test_ledger.jsonl"
 
@@ -37,8 +38,20 @@ def test_split_argument_checks():
     assert walk_forward_folds(DAYS[:4]) == []
 
 
+def test_dev_days_are_the_fixed_dates_shared_with_mmsim():
+    guard = (Path(__file__).resolve().parents[2] / "cpp/apps/day_guard.hpp").read_text(encoding="utf-8")
+    dates = re.search(r"kDevDays\{([\d, ]+)\}", guard).group(1)
+    assert tuple(int(d) for d in dates.split(",")) == DEV_DATES == tuple(DAYS[:4])
+    assert dev_days(DAYS, 4) == tuple(DAYS[:3])
+    for days, i in ((DAYS, 6), (DAYS, 2), (DAYS[1:], 5), ([20241101, *DAYS], 5), (DAYS[:3], 4),
+                    ([*DAYS[:2], *DAYS[3:]], 5)):
+        with pytest.raises(ValueError, match="dev days|min_test_index"):
+            walk_forward_folds(days, i)
+        with pytest.raises(ValueError, match="dev days|min_test_index"):
+            dev_days(days, i)
+
+
 def test_dev_days_are_never_test_days():
-    from mmml.ml.splits import dev_days
     assert dev_days(DAYS) == tuple(DAYS[:4])
     assert not set(dev_days(DAYS)) & {f.test_date for f in walk_forward_folds(DAYS)}
 

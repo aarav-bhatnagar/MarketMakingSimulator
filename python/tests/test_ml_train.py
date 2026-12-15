@@ -51,8 +51,13 @@ def test_planted_signal_is_recovered(days, model, objective, fs):
 
 @pytest.mark.parametrize("model", ["lgbm", "ridge"])
 def test_shuffled_label_control_has_no_skill(days, model):
-    _, _, test = _fold(days, cfg(model=model, control="shuffle"))
-    assert test["ic"] is None or abs(test["ic"]) < 0.05, test
+    # One permutation still gives every feature a random weight, obi_1 included, so a single IC
+    # scatters well beyond its own standard error. The average over permutations must be zero.
+    ics = [_fold(days, cfg(model=model, control="shuffle", seed=k))[2]["ic"] or 0.0
+           for k in range(40 if model == "ridge" else 3)]
+    assert abs(np.mean(ics)) < max(0.05 if model == "lgbm" else 0, 3 * np.std(ics, ddof=1) / np.sqrt(len(ics))), ics
+    if model == "ridge":
+        assert _fold(days, cfg(model=model))[2]["ic"] > 3 * np.std(ics)  # the real labels do have skill
 
 
 def test_ridge_scaler_and_winsor_fitted_on_training_only(days):

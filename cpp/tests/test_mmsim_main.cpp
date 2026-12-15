@@ -102,7 +102,14 @@ struct Repo {
                       {"q_max_units", 5},
                       {"k_method", "fake"},
                       {"primary_metric", "fake"},
-                      {"ablations", {{"slow", {{"config", {{"exec", {{"entry_latency_us", 50000}}}}}}}}}};
+                      {"model", {{"model", "fake"}}},
+                      {"claim", {{"rule", "both"}}},
+                      {"sim_seeds", {1}},
+                      {"dev_days", {{"20250301", "fake"}}},
+                      {"dev_trials", {{{"run_id", "fake"}}}},
+                      {"ablations",
+                       {{"slow", {{"config", {{"exec", {{"entry_latency_us", 50000}}}}}}},
+                        {"late", {{"selection", "late"}}}}}};
         write_text(root / ".gitignore", "data/\nresults/*\n!results/test_ledger.jsonl\n");
         write_text(cfg_path, cfg.dump(2));
         write_text(prereg_path, prereg.dump(2));
@@ -281,6 +288,11 @@ TEST_CASE("mmsim main: a test day that differs from the frozen files is refused,
     j = r.prereg;
     j["primary_config"]["as"]["gamma"] = 0.002;
     CHECK_REFUSED(r.run_with({"--prereg", r.variant("p.json", j)}), "must not set /as/gamma");
+    for (const char* k : {"model", "claim", "sim_seeds", "dev_days", "dev_trials"}) {
+        j = r.prereg;
+        j.erase(k);
+        CHECK_REFUSED(r.run_with({"--prereg", r.variant("p.json", j)}), std::string("prereg: missing ") + k);
+    }
 
     // The run itself.
     CHECK_REFUSED(r.run_with({"--minutes", "2"}), "minutes");
@@ -537,6 +549,11 @@ TEST_CASE("mmsim main: the validation stage, with settings in basis points") {
     j["strategies"]["as"]["gamma_bp"] = 0.001;
     CHECK_REFUSED(r.run_with({"--selection", r.variant("s.json", j), "--set", gamma1, "--rerun-reason", "x"}),
                   "the selection file changed after");
+    // Nor can an ablation's own selection appear for the first time.
+    j = r.selection;
+    j["selection"] = "late";
+    CHECK_REFUSED(r.run_with({"--ablation", "late", "--selection", r.variant("s.json", j), "--rerun-reason", "x"}),
+                  "selection: \"late\" was first used after TEST 20250401");
     write_text(r.root / "stray.txt", "x");
     CHECK_REFUSED(r.tune({"--set", "/as/extra_half_spread_bps=1"}), "working tree is not clean");
     CHECK(r.ledger().size() == 6);
