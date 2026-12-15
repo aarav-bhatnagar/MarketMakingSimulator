@@ -28,6 +28,8 @@ public:
     // file size equals 64 + 32 * n_events). Returns false and sets error() on failure.
     bool open(const std::string& path);
     void close();
+    // Back to the first event of the open file; clears an earlier short read.
+    void rewind();
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] const EvtHeader& header() const noexcept { return header_; }

@@ -140,10 +140,11 @@ Version 1 (`mmml.data.evt.write_sig`, still written by `walkforward`, still read
 | Module | Responsibility |
 |---|---|
 | `types.hpp` | `Event`, file headers, `Px`/`Qty` integer types, side enums |
-| `event_reader` | Streaming `.evt` reader: a buffered `std::ifstream` in the core, and an optional memory-mapped reader in `apps/` |
+| `event_reader` | Streaming `.evt` reader: a buffered `std::ifstream` in the core |
+| `event_source` | Where the day loop gets its events: consecutive chunks in file order, from a file (`apps/evt_stream.hpp`) or a memory buffer (tests, WASM). Trades-first grouping and gap detection work across chunk boundaries. `mmsim` scans the file once (gaps, last event time, date check), then replays it. |
 | `order_book` | L2 book. A dense ladder (array indexed by `price_ticks − base`) covers a window around mid, by default 2^21 ticks. That size is needed because Binance diff streams update the full depth: a narrow 2^15 window sent 6% of updates to the far store. It recenters when needed. Two-level bitmaps per side find the next best level. A sorted flat `std::vector` with reserved capacity holds far levels, with no node allocation. **Snapshot rule:** only book rows drive the reset; trade rows never start or end a snapshot block. Best bid/ask are tracked incrementally. Depth-N queries are supported. **No heap allocation per event** in steady state. |
 | `order_pool` | Fixed-capacity pool of `Order` nodes with an index-based free list. No `new`/`delete` per order; nodes are reused. |
-| `id_map` | Open-addressing flat hash map from order ID to pool index, pre-sized. Gives O(1) cancel and modify lookup without per-insert allocation. |
+| `id_map` | Open-addressing flat hash map from order ID to pool index, pre-sized. Gives O(1) cancel and modify lookup without per-insert allocation. Phantom orders are not in it: `l3_synth` reaches them by pool index. |
 | `matching_engine` | **L3 price-time-priority matching engine** (§4.1). |
 | `l3_synth` | Turns the replayed L2 deltas and trade prints into L3 order flow ("phantom" exchange orders) for the matching engine (§5). |
 | `latency` | Order-entry/cancel latency (constant + uniform jitter keyed on (seed, day, our message sequence number) with an own integer mapping, per A1-S10; arrivals never reorder our messages), plus model-inference latency (default 1 ms). Feed latency comes from the data (`local_ts − exch_ts`). |

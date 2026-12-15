@@ -15,8 +15,16 @@ constexpr Ts kQuoteStopUs = 1'000'000;
 
 DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Event> ev, std::span<const GapRange> gaps,
                   double extra, bool flat, SigStream* sig, std::vector<FillRow>& fills, std::vector<TraceRow>* trace) {
+    DayScan scan;
+    if (!ev.empty()) scan = DayScan{ev.size(), ev.front().local_ts_us, ev.back().local_ts_us, {gaps.begin(), gaps.end()}};
+    SpanSource src(ev);
+    return run_day(rc, hdr, src, scan, extra, flat, sig, fills, trace);
+}
+
+DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, EventSource& src, const DayScan& scan, double extra,
+                  bool flat, SigStream* sig, std::vector<FillRow>& fills, std::vector<TraceRow>* trace) {
     DayResult R;
-    if (ev.empty()) return R;
+    if (scan.n_events == 0) return R;
     ExecConfig ec = rc.exec;
     ec.tick_size = hdr.tick_size;
     ec.lot_size = hdr.lot_size;
@@ -25,7 +33,7 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
     // The AS strategy enforces |q| <= q_max itself (worst case incl. in-flight orders);
     // ExecSim's own limit is left as a backstop at its default.
     auto sim = std::make_unique<ExecSim>(ec);
-    sim->reset_day(hdr.date, gaps);
+    sim->reset_day(hdr.date, scan.gaps);
 
     AsConfig ac = rc.as;
     ac.extra_half_spread_ticks = extra;
@@ -42,7 +50,7 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
     const Ts sig_max_age = sig ? sig_default_max_age_us(sig->latency_us()) : 0;
     if (trace) trace->clear();
 
-    const Ts first_ts = ev.front().local_ts_us;
+    const Ts first_ts = scan.first_ts;
     const Ts warm_end = ((first_ts + rc.warmup_us + kMinuteUs - 1) / kMinuteUs) * kMinuteUs;
     Ts next_T = ((first_ts + rc.step_us - 1) / rc.step_us) * rc.step_us;
     Ts next_sample = 0;
@@ -136,7 +144,7 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
         }
         // End of day (A1-S9): stop quoting 1 s before the last event, so that the closing
         // cancels go through the cancel latency while events are still replayed.
-        if (quoting && T >= ev.back().local_ts_us - kQuoteStopUs) {
+        if (quoting && T >= scan.last_ts - kQuoteStopUs) {
             if (!sim->liquidating()) sim->begin_liquidation(T);
             live_id[0] = live_id[1] = 0;
             return;
@@ -201,7 +209,8 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
                                   live_id[0] != 0 ? live_px[0] : kNoBid, live_id[1] != 0 ? live_px[1] : kNoAsk});
     };
 
-    for_each_trades_first(ev, [&](const Event& e) {
+    const auto on_event = [&](const Event& e) {
+        ++R.events;
         if (e.local_ts_us != cur_group) {
             while (next_T < e.local_ts_us) {
                 on_grid(next_T);
@@ -222,10 +231,14 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
         if (!quoting && e.is_trade()) kc.add(e.price_ticks, mid_before);
         sim->on_event(e);
         if (!sim->reports().empty()) handle_reports();
-    });
+    };
+    std::vector<Event> carry;
+    carry.reserve(4096);
+    src.rewind();
+    for_each_trades_first(src, carry, on_event, [&](std::span<const Event> next) { sim->look_ahead(next); });
 
     // End of day (A1-S9): liquidate at the last event, booked in the final sample.
-    const Ts t_end = ev.back().local_ts_us;
+    const Ts t_end = scan.last_ts;
     R.end_ts = t_end;
     {
         const Px bb = sim->exch_best_bid(), ba = sim->exch_best_ask();

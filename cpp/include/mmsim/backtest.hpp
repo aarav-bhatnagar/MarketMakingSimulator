@@ -28,6 +28,7 @@
 #include <span>
 #include <vector>
 
+#include "mmsim/event_source.hpp"
 #include "mmsim/exec_sim.hpp"
 #include "mmsim/sig_stream.hpp"
 #include "mmsim/strategy_as.hpp"
@@ -74,6 +75,7 @@ struct FillRow {
 };
 
 struct DayResult {
+    std::uint64_t events = 0;  // events replayed; fewer than the scan counted = the source failed
     KFit kfit;
     double mid_start = 0;
     // The quote settings in use, in ticks. Those given in bp are NaN until quoting starts.
@@ -110,9 +112,14 @@ struct TraceRow {
     Px bid, ask;    // our working quotes after the decision; kNoBid / kNoAsk when none
 };
 
-// Runs one day (or slice). extra = half-spread widening (ticks, or bp if rc.bp.extra); flat = no
-// trading; sig may be null (plain AS) and is rewound first. fills is overwritten; trace,
-// if given, is overwritten with the grid rows.
+// Runs one day (or slice). src is rewound first and holds exactly the events that `scan`
+// describes. extra = half-spread widening (ticks, or bp if rc.bp.extra); flat = no trading;
+// sig may be null (plain AS) and is rewound first. fills is overwritten; trace, if given, is
+// overwritten with the grid rows.
+DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, EventSource& src, const DayScan& scan, double extra,
+                  bool flat, SigStream* sig, std::vector<FillRow>& fills, std::vector<TraceRow>* trace = nullptr);
+
+// The same for a day held in memory.
 DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Event> ev, std::span<const GapRange> gaps,
                   double extra, bool flat, SigStream* sig, std::vector<FillRow>& fills,
                   std::vector<TraceRow>* trace = nullptr);

@@ -14,58 +14,6 @@ const char* to_string(Status s) noexcept {
     return "?";
 }
 
-// ------------------------------------------------------------------------ Bitmap2
-namespace detail {
-namespace {
-constexpr std::uint64_t mask_upto(int i) noexcept {  // bits [0, i]
-    return i == 63 ? ~std::uint64_t{0} : (std::uint64_t{1} << (i + 1)) - 1;
-}
-constexpr std::uint64_t mask_from(int i) noexcept { return ~std::uint64_t{0} << i; }  // bits [i, 63]
-}  // namespace
-
-int Bitmap2::highest_at_or_below(int i) const noexcept {
-    if (i < 0) return -1;
-    int w = i >> 6;
-    const std::uint64_t m = bits_[static_cast<std::size_t>(w)] & mask_upto(i & 63);
-    if (m) return (w << 6) + 63 - std::countl_zero(m);
-    if (w == 0) return -1;
-    --w;
-    int s = w >> 6;
-    std::uint64_t sm = sum_[static_cast<std::size_t>(s)] & mask_upto(w & 63);
-    for (;;) {
-        if (sm) {
-            const int word = (s << 6) + 63 - std::countl_zero(sm);
-            return (word << 6) + 63 - std::countl_zero(bits_[static_cast<std::size_t>(word)]);
-        }
-        if (s == 0) return -1;
-        --s;
-        sm = sum_[static_cast<std::size_t>(s)];
-    }
-}
-
-int Bitmap2::lowest_at_or_above(int i) const noexcept {
-    if (i >= n_) return n_;
-    if (i < 0) i = 0;
-    int w = i >> 6;
-    const std::uint64_t m = bits_[static_cast<std::size_t>(w)] & mask_from(i & 63);
-    if (m) return (w << 6) + std::countr_zero(m);
-    const int nwords = n_ >> 6;
-    if (w + 1 >= nwords) return n_;
-    ++w;
-    int s = w >> 6;
-    const int nsum = static_cast<int>(sum_.size());
-    std::uint64_t sm = sum_[static_cast<std::size_t>(s)] & mask_from(w & 63);
-    for (;;) {
-        if (sm) {
-            const int word = (s << 6) + std::countr_zero(sm);
-            return (word << 6) + std::countr_zero(bits_[static_cast<std::size_t>(word)]);
-        }
-        if (++s >= nsum) return n_;
-        sm = sum_[static_cast<std::size_t>(s)];
-    }
-}
-}  // namespace detail
-
 // ----------------------------------------------------------------- MatchingEngine
 namespace {
 int round_window(int w) noexcept {
@@ -85,7 +33,7 @@ MatchingEngine::MatchingEngine(const Config& cfg)
     : w_(round_window(cfg.window_ticks)),
       margin_(w_ / 8),
       pool_(clamp_orders(cfg.max_orders)),
-      ids_(clamp_orders(cfg.max_orders)) {
+      ids_(clamp_orders(cfg.max_registered ? cfg.max_registered : cfg.max_orders)) {
     for (Book* b : {&bid_, &ask_}) {
         b->lv.assign(static_cast<std::size_t>(w_), kEmptyQueue);
         b->bits.init(w_);
@@ -112,42 +60,6 @@ void MatchingEngine::clear() noexcept {
     dirty_ = false;
 }
 
-Px MatchingEngine::best_bid() const noexcept {
-    if (!bid_.far.empty()) {
-        const Px f = bid_.far.back().px;
-        if (bid_.best < 0 || static_cast<std::int64_t>(f) >= base_ + w_) return f;
-    }
-    return bid_.best >= 0 ? static_cast<Px>(base_ + bid_.best) : kNoBid;
-}
-
-Px MatchingEngine::best_ask() const noexcept {
-    if (!ask_.far.empty()) {
-        const Px f = ask_.far.front().px;
-        if (ask_.best >= w_ || static_cast<std::int64_t>(f) < base_) return f;
-    }
-    return ask_.best < w_ ? static_cast<Px>(base_ + ask_.best) : kNoAsk;
-}
-
-const MatchingEngine::Queue* MatchingEngine::find_queue(Side side, Px px) const noexcept {
-    if (!base_valid_) return nullptr;
-    const Book& b = book(side);
-    const std::int64_t i = static_cast<std::int64_t>(px) - base_;
-    if (static_cast<std::uint64_t>(i) < static_cast<std::uint64_t>(w_)) {
-        const Queue& q = b.lv[static_cast<std::size_t>(i)];
-        return q.count ? &q : nullptr;
-    }
-    auto it = std::lower_bound(b.far.begin(), b.far.end(), px, [](const FarLevel& a, Px p) { return a.px < p; });
-    return (it != b.far.end() && it->px == px) ? &it->q : nullptr;
-}
-
-Qty MatchingEngine::level_qty(Side side, Px px) const noexcept {
-    const Queue* q = find_queue(side, px);
-    return q ? q->qty : 0;
-}
-Qty MatchingEngine::level_own_qty(Side side, Px px) const noexcept {
-    const Queue* q = find_queue(side, px);
-    return q ? q->own_qty : 0;
-}
 std::uint32_t MatchingEngine::level_order_count(Side side, Px px) const noexcept {
     const Queue* q = find_queue(side, px);
     return q ? q->count : 0u;
@@ -164,53 +76,12 @@ bool MatchingEngine::get(OrderId id, OrderInfo& out) const noexcept {
     return true;
 }
 
-MatchingEngine::Queue& MatchingEngine::queue_of(const Node& o) noexcept {
-    Book& b = book(o.side);
-    const std::int64_t i = static_cast<std::int64_t>(o.px) - base_;
-    if (static_cast<std::uint64_t>(i) < static_cast<std::uint64_t>(w_)) return b.lv[static_cast<std::size_t>(i)];
-    auto it = std::lower_bound(b.far.begin(), b.far.end(), o.px, [](const FarLevel& a, Px p) { return a.px < p; });
-    return it->q;  // the order exists, so its level does
-}
-
 MatchingEngine::Queue* MatchingEngine::far_get_or_create(Book& b, Px px) noexcept {
     auto it = std::lower_bound(b.far.begin(), b.far.end(), px, [](const FarLevel& a, Px p) { return a.px < p; });
     if (it != b.far.end() && it->px == px) return &it->q;
     ++stats_.far_levels;
     it = b.far.insert(it, FarLevel{px, kEmptyQueue});  // allocates only beyond far_reserve
     return &it->q;
-}
-
-void MatchingEngine::unlink_order(std::uint32_t n) noexcept {
-    const Node& o = pool_[n];
-    Book& b = book(o.side);
-    const std::int64_t i = static_cast<std::int64_t>(o.px) - base_;
-    Queue* q;
-    std::ptrdiff_t far_idx = -1;
-    if (static_cast<std::uint64_t>(i) < static_cast<std::uint64_t>(w_)) [[likely]] {
-        q = &b.lv[static_cast<std::size_t>(i)];
-    } else {
-        auto it = std::lower_bound(b.far.begin(), b.far.end(), o.px, [](const FarLevel& a, Px p) { return a.px < p; });
-        far_idx = it - b.far.begin();
-        q = &it->q;
-    }
-    if (o.prev != kNil)
-        pool_[o.prev].next = o.next;
-    else
-        q->head = o.next;
-    if (o.next != kNil)
-        pool_[o.next].prev = o.prev;
-    else
-        q->tail = o.prev;
-    --q->count;
-    q->qty -= o.qty;
-    if (o.owner) q->own_qty -= o.qty;
-    if (q->count == 0) {
-        *q = kEmptyQueue;
-        if (o.side == Side::Bid)
-            level_emptied<true>(b, o.px, far_idx);
-        else
-            level_emptied<false>(b, o.px, far_idx);
-    }
 }
 
 void MatchingEngine::maybe_recenter() noexcept {

@@ -67,6 +67,7 @@
 #include <span>
 #include <vector>
 
+#include "mmsim/event_source.hpp"
 #include "mmsim/fees.hpp"
 #include "mmsim/l3_synth.hpp"
 #include "mmsim/latency.hpp"
@@ -96,15 +97,6 @@ struct ExecConfig {
     MatchingEngine::Config engine{};
     std::size_t series_reserve = 2048;
 };
-
-// A reconnect gap (A1-S4): events with begin_excl < local_ts <= end_incl.
-struct GapRange {
-    Ts begin_excl;  // local_ts of the last non-snapshot book row before the snapshot
-    Ts end_incl;    // local_ts of the last row of the snapshot block
-};
-// Scans a day (file order) for mid-day snapshot blocks. The first snapshot block of the
-// day (before any non-snapshot book row) is the initial book, not a gap.
-void find_reconnect_gaps(std::span<const Event> ev, std::vector<GapRange>& out);
 
 enum class ReportType : std::uint8_t { Fill = 0, Rejected, Cancelled };
 enum class RejectReason : std::uint8_t { None = 0, PostOnly, InventoryLimit, Gap, TableFull, Invalid, UnknownId, Liquidating };
@@ -175,6 +167,13 @@ public:
     // Market side: one event (callers feed equal-local_ts groups trades first). The
     // reports produced by this event are valid until the next call.
     void on_event(const Event& e);
+    // Prefetch hint: ev[0] is about to be handled, ev[1..] follow. No effect on the state.
+    void look_ahead(std::span<const Event> ev) const noexcept {
+        constexpr std::size_t kFar = 16, kNear = 8;
+        if (ev.size() <= kFar) return;
+        synth_.prefetch_index(ev[kFar]);
+        synth_.prefetch_state(ev[kNear]);
+    }
     [[nodiscard]] std::span<const ExecReport> reports() const noexcept { return reports_; }
 
     // End of day (A1-S9). begin_liquidation(t): cancels every order through the cancel
@@ -232,7 +231,8 @@ private:
     };
     struct Pulled {
         int slot;
-        OrderId anchor;
+        MatchingEngine::OrderRef anchor;
+        OrderId anchor_id;
     };
 
     [[nodiscard]] static bool eligible(const Own& o, Ts exch) noexcept { return exch >= o.arrive && exch < o.cancel_arrive; }
@@ -262,6 +262,7 @@ private:
     std::array<Own, kMaxOwn> own_{};
     std::array<int, kMaxOwn> live_{};  // slots in insertion order
     int n_live_ = 0;
+    std::array<Placement, kMaxOwn> pls_{};  // scratch of on_book
     std::array<Rec, 32> recs_{};
     std::array<Ghost, 16> ghosts_{};
     int ghost_next_ = 0;

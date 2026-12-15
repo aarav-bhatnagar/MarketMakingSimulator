@@ -338,6 +338,10 @@ New `run_day` tests also cover changed future events and abs(q) ≤ q_max with c
 
 On the first 40 minutes of BTC 2024-12-01, `fills.csv` and `pnl_1min.csv` are byte-identical to those of the previous build.
 
+**M9 tests (streaming and the faster replay path):**
+- `test_event_source.cpp`: a small day whose chunk boundaries fall at every position, so that they split an equal-`local_ts` group, a snapshot block and a gap: same event order, gaps and first and last time. A synthetic day with reconnects gives the same backtest in chunks of 1, 7 and 4,096 events as in memory, for every cancel model. The file source is checked for the time limit, rewind, a wrong date and a file cut short.
+- The level index equals `std::map` over the whole price range. Phantom orders by reference give the same fills and queues as the v0 engine with our own orders in the book.
+
 **M11 tests (browser simulator):**
 - **doctest** (`cpp/tests/test_backtest.cpp`, 3 cases): determinism, the trace not affecting the run, signal use (α = 0, stale, no lookahead), refusal of corrupt slices.
 - **Node** (`npm --prefix site run test:sim`), on the synthetic market: the decoded events have the SHA-256 of the generated ones; every signal value equals the imbalance formula recomputed from the events up to that time; repeated runs and a fresh instance give identical bytes; position, cash, fees and PnL rebuilt from the fill rows match the engine; invalid input is refused. With `--native DIR` it compares native `mmsim` run directories: 22 summary values bit-equal and every `fills.csv` row equal in four configurations, one with the signal (α = 1). The same held earlier on a recorded 16-minute development slice, which is not published.
@@ -374,6 +378,28 @@ On the first 40 minutes of BTC 2024-12-01, `fills.csv` and `pnl_1min.csv` are by
   | Level key `(px << 1) \| side` (each level gets its own home slot) + uniform-cancel walk from the nearer end of the FIFO (same pick: lot r from the front is lot v−1−r from the back) | 37.77 s, **0.16M ev/s**, 6.1 µs/event | 1.38 s, **4.46M ev/s**, 0.22 µs/event |
 
   Method: `execsmoke data/bin/BTCUSDT_20241201.evt` (defaults: 30 min warm-up + 60 min quoting, 6,152,129 events, uniform cancels), wall time of the replay loop, median of 5 runs, before binary built from `a36bc0c`. AMD Ryzen AI 9 HX 370, MSVC 14.52 `/O2 /Oi /DNDEBUG /MD`, machine not idle. The split between the two changes is not resolved: single runs are noisy (the front model, which the walk change does not touch, measured 3.05M and 5.28M ev/s in two runs), and the key fix alone measured 2.3M ev/s in one uniform run. Bit-identity: the execsmoke summaries for uniform, front and back match line for line apart from the wall-time line (`results/m4perf/before_*.txt` vs `after_*.txt`). The 106-case doctest suite (engine differential tests included) and the ASan build pass.
+
+**M9, part 1: full-day `mmsim` runs (2026-12-15, preliminary).** AMD Ryzen AI 9 HX 370, MSVC 14.52 `/O2 /Oi /DNDEBUG /MD`. The machine was busy with two studies, so before and after ran alternately. "Before" is commit `704e070`. `wall` is the day loop; after the change it includes reading the file.
+
+| Run (`configs/as_default.json`) | Events | Before | After | Speedup | Peak working set |
+|---|---|---|---|---|---|
+| BTC 2024-12-01, full day, 1 run each | 83,432,860 | 69.6 s, 1.20M ev/s | 17.7 s, 4.72M ev/s | 3.9x | 2,713 → 141 MiB |
+| BTC 2025-03-01, first 180 min, median of 3 | 17,468,752 | 14.4 s, 1.21M ev/s | 4.0 s, 4.37M ev/s | 3.6x | 689 → 128 MiB |
+| ETH 2025-03-01, first 180 min, median of 3 | 19,070,850 | 11.2 s, 1.70M ev/s | 4.6 s, 4.15M ev/s | 2.4x | 727 → 116 MiB |
+
+Full process time for the BTC day, with start-up, the scan and the output files: 71.9 s → 19.2 s. Runs: `20261215T182121Z_as_default_BTCUSDT_20241201` (before), `20261215T182233Z_as_default_BTCUSDT_20241201` (after); logs in `results/m9/` (local only).
+
+A sampling profile of 90 minutes of BTC put 37% of the time in the level lookup of `l3_synth` and 20% in the phantom cancel. The steps, on the same 90 minutes (6,686,407 events; typical wall time of 2 to 3 runs):
+
+| Change | Before → after |
+|---|---|
+| Stream the file in 512 KiB chunks after one scan pass | 3.7-4.8 s → 4.6-5.3 s (the file read moves into the timed part); memory 355 → 149 MiB |
+| Level index: hash table → paged array; level state 96 → 64 bytes (one cache line); hot engine functions inline | 5.1-5.4 s → 2.7-2.9 s |
+| Phantom orders by pool reference, not in the id map; prefetch 16 and 8 events ahead; no zeroing of two 1 KiB scratch arrays per book row | 2.5-2.7 s → 1.6-1.8 s |
+
+- **Why the hash table was slow:** it had room for 65,536 prices per side before its slots wrapped. Over a day the tracked levels spread across far more ticks, so probe runs kept growing. This fits the slowdown over a day: 3.2M ev/s in the first 90 minutes of BTC 2024-12-01, 1.2M over the whole day.
+- **What is left:** the uniform cancel walks the linked orders of a level to find the drawn lot (37% of the time now), and the file read takes 12%.
+- **Bit-identity:** `fills.csv`, `pnl_1min.csv`, `config.json` and `summary.json` (without wall time and run id) are equal in 17 slice runs and on the full day. The slices cover the three cancel models, runs with and without a signal, tick and bp settings, both gap days (2025-02-01, with quoting on before and after the gap), jitter, the pessimistic split, `flat` and `fill_matched`. The WebAssembly build of the new core gives the same bytes as the committed module in 12 runs on the demo market.
 
 *Still to come:*
 - the benchmark method: warm-up, median of 5 runs, and per-op `__rdtsc` latency with the timer overhead subtracted;
@@ -481,6 +507,11 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | `mmsim` adds a `result` line (fills, checks) when a test run has finished | Accept the line written before the run; read `summary.json` of the logged run | The line before the run also exists for crashed runs, and a later repeat would come after tuning. The run directory can be moved or edited. It also gives the fill target that `fill_matched` must use. |
 | 2026-12-15 | The prereg lists every grid point for both arms; counts must be equal and selections must be listed points | One list of values per field | The two arms do not use product grids of the same shape. A list can be counted and checked directly. |
 | 2026-12-15 | The dev ledger accepts only dev days and never carries a prereg hash | Point `--prereg` to a missing file; write the hash from the freeze on | Development is not bound by the pre-registration, and one ledger holds one hash. |
+| 2026-12-15 | M9: `run_day` reads a portable `EventSource` in chunks; the native app supplies the file, tests and WASM a memory buffer | Memory-mapped file; load the day once and share it between processes | A plain buffered read needs no OS calls and bounds memory on every platform. The one virtual call is per chunk, not per event. |
+| 2026-12-15 | M9: a scan pass before the replay finds the gaps, the last event time and any event off the header date | Cache the gaps in a sidecar file | The date check belongs to the test-day guard and must see every event of the file that is replayed. A sidecar can go stale. The replay must deliver the same number of events as the scan, or the run fails. |
+| 2026-12-15 | M9: level index is a paged array over the whole price range | A larger hash table; Fibonacci hashing | Two reads and no probing, whatever the day's price range. Costs 2 MB plus 32 KB per 4,096-tick page in use. |
+| 2026-12-15 | M9: phantom orders are not in the engine's id map; `l3_synth` reaches them by pool reference | Keep every order in the map | Only the synthesiser touches them, always after walking the level, so the map cost cache misses for nothing. The v0 engine still uses ids, so the differential test also checks this shortcut. |
+| 2026-12-15 | M9: cache prefetch through one small header, with a no-op fallback | No prefetch; intrinsics in the engine | A hint cannot change results, and the core still builds with any C++20 compiler. |
 
 ## 14. Timeline
 
@@ -500,6 +531,7 @@ Known from the design, and to be expanded with evidence:
 | M11 Browser simulator | 2026-12-15 | (uncommitted) | Shared day loop, WebAssembly build, site landing page, Try it on a synthetic market (241,866 events, 1.0 MB, seed 11); bit-identical to native `mmsim` in four configurations; under 0.1 s per run in headless Chrome |
 | M5 dev-day tuning, AS only | 2026-12-15 | (uncommitted) | `tune.py`; 264 full-day runs on d1-d4 in 119 min; no eligible setting profitable at base fees (run `20261215T133048Z_tune-as1`) |
 | Walk-forward blockers removed | 2026-12-15 | (uncommitted) | bp settings in `mmsim`, validation stage, grid and fill-target checks, dev-ledger rule; 141 C++ cases (debug and ASan) and 160 pytest cases pass; no test day was run |
+| M9 part 1: full-day backtest speed and memory | 2026-12-15 | (worktree branch) | Streaming replay, 3.9x faster and 141 MiB instead of 2.7 GB on BTC 2024-12-01 (preliminary), bit-identical; 148 C++ cases pass in debug and ASan. M9 not ticked |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:

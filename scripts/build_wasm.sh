@@ -24,7 +24,7 @@ cd "$ROOT"
 OUT=site/src/sim/wasm
 mkdir -p "$OUT"
 "$PY" "$EMPP_PY" -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Werror -fno-rtti -fno-exceptions -Icpp/include \
-  cpp/wasm/mmsim_wasm.cpp cpp/src/backtest.cpp cpp/src/exec_sim.cpp cpp/src/l3_synth.cpp \
+  cpp/wasm/mmsim_wasm.cpp cpp/src/backtest.cpp cpp/src/event_source.cpp cpp/src/exec_sim.cpp cpp/src/l3_synth.cpp \
   cpp/src/matching_engine.cpp cpp/src/strategy_as.cpp \
   --no-entry -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=worker -sFILESYSTEM=0 -sALLOW_MEMORY_GROWTH \
   -sINCOMING_MODULE_JS_API=wasmBinary -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=1GB \

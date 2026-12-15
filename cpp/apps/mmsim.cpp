@@ -56,9 +56,10 @@
 
 #include "app_util.hpp"
 #include "day_guard.hpp"
+#include "evt_stream.hpp"
 #include "sha256.hpp"
 #include "mmsim/backtest.hpp"
-#include "mmsim/event_reader.hpp"
+#include "mmsim/event_source.hpp"
 #include "mmsim/fill_match.hpp"
 #include "mmsim/sig_file.hpp"
 #include "mmsim/version.hpp"
@@ -71,6 +72,8 @@ namespace {
 
 constexpr Ts kMin = kMinuteUs;
 
+// Leaves the arm when the events could not be read again as they were scanned.
+struct ReadFailed {};
 // Leaves the fill_matched search when a ledger line cannot be written.
 struct LedgerRefused {};
 
@@ -300,7 +303,7 @@ std::string utc_stamp(const char* fmt) {
 }
 
 // extra is in the unit of the config. Values that were never set come out as null.
-json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, std::size_t n_events, double extra,
+json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, std::uint64_t n_events, double extra,
                   double wall_s) {
     const auto& s = R.pf.series();
     std::vector<double> d;
@@ -480,13 +483,14 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         return 2;
     }
 
-    // Load the day (or its first N minutes).
-    EventReader rd;
-    if (!rd.open(evt_path)) {
-        std::fprintf(stderr, "open failed: %s\n", rd.error().c_str());
+    // The day is read in chunks, once for the scan and once for every simulation.
+    app::EvtFileSource src;
+    if (!src.open(evt_path)) {
+        std::fprintf(stderr, "open failed: %s\n", src.error().c_str());
         return 1;
     }
-    const EvtHeader hdr = rd.header();
+    src.limit(minutes > 0 ? minutes * kMin : 0);
+    const EvtHeader hdr = src.header();
     const std::string sym(hdr.symbol, strnlen(hdr.symbol, sizeof hdr.symbol));
     const bool test_day = app::is_guarded_day(sym, hdr.date);
     const app::GitState git = app::git_state(root);
@@ -547,33 +551,17 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         int n_previous = 0;
         if (!app::check_ledger(ledger_path, ledger_line, n_previous, err)) return refuse(err);
     }
-    std::vector<Event> ev;
-    ev.reserve(minutes > 0 ? std::min<std::size_t>(hdr.n_events, static_cast<std::size_t>(minutes) * 3'000'000)
-                           : static_cast<std::size_t>(hdr.n_events));
-    Ts t_end = 0;
-    bool done = false;
-    for (auto ch = rd.next_chunk(); !ch.empty() && !done; ch = rd.next_chunk()) {
-        for (const Event& e : ch) {
-            if (ev.empty()) t_end = minutes > 0 ? e.local_ts_us + minutes * kMin : std::numeric_limits<Ts>::max();
-            if (e.local_ts_us > t_end) {
-                done = true;
-                break;
-            }
-            ev.push_back(e);
-        }
+    DayScan scan;
+    switch (app::scan_day(src, scan, err)) {
+        case app::ScanResult::Ok: break;
+        case app::ScanResult::ReadError: std::fprintf(stderr, "read error: %s\n", err.c_str()); return 1;
+        // The header decides whether a day is guarded, so the events must agree with it.
+        case app::ScanResult::WrongDate: return refuse(err);
     }
-    if (!rd.error().empty()) {
-        std::fprintf(stderr, "read error: %s\n", rd.error().c_str());
-        return 1;
-    }
-    if (ev.empty()) {
+    if (scan.n_events == 0) {
         std::fprintf(stderr, "no events\n");
         return 1;
     }
-    // The header decides whether a day is guarded, so the events must agree with it.
-    if (!app::check_event_dates(ev, hdr.date, err)) return refuse(err);
-    std::vector<GapRange> gaps;
-    find_reconnect_gaps(ev, gaps);
 
     if (!sig && (rc.as.alpha != 0 || rc.as.beta != 0)) {
         std::fprintf(stderr, "as.alpha / as.beta are non-zero but no --sig was given\n");
@@ -611,8 +599,9 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         }
         ++n_sims;
         const auto w0 = std::chrono::steady_clock::now();
-        R = run_day(rc, hdr, ev, gaps, x, rc.arm == "flat", sig, fills);
+        R = run_day(rc, hdr, src, scan, x, rc.arm == "flat", sig, fills);
         wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
+        if (R.events != scan.n_events) throw ReadFailed{};
         extra = x;
         return R.maker_fills;
     };
@@ -628,6 +617,11 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
     } catch (const LedgerRefused&) {
         fs::remove(dir, ec);  // still empty
         return refuse(err);
+    } catch (const ReadFailed&) {
+        fs::remove(dir, ec);
+        std::fprintf(stderr, "read error: %llu of %llu events replayed: %s\n", (unsigned long long)R.events,
+                     (unsigned long long)scan.n_events, src.error().c_str());
+        return 1;
     }
 
     std::ofstream(dir / "config.json") << cfg.dump(2) << '\n';
@@ -699,7 +693,7 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
             o << b;
         }
     }
-    json summ = summary_json(rc, hdr, R, ev.size(), extra, wall_s);
+    json summ = summary_json(rc, hdr, R, scan.n_events, extra, wall_s);
     summ["run_id"] = dir.filename().string();
     summ["stage"] = meta["stage"];
     if (is_fm) {
@@ -718,8 +712,8 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
     std::ofstream(dir / "summary.json") << summ.dump(2) << '\n';
 
     const json& p = summ["pnl"];
-    std::printf("mmsim %s  %s %u  arm=%s  events=%zu  wall=%.1fs\n", summ["run_id"].get<std::string>().c_str(), sym.c_str(),
-                hdr.date, rc.arm.c_str(), ev.size(), wall_s);
+    std::printf("mmsim %s  %s %u  arm=%s  events=%llu  wall=%.1fs\n", summ["run_id"].get<std::string>().c_str(), sym.c_str(),
+                hdr.date, rc.arm.c_str(), (unsigned long long)scan.n_events, wall_s);
     std::printf("k=%.3f/tick (fit %s, %d pts, %llu prints)  sigma=%.2f ticks/sqrt(s)  size=%lld lots (%.4f of median touch %.0f)  q_max=%lld\n",
                 R.k_used, R.kfit.ok ? "ok" : "fallback", R.kfit.points, (unsigned long long)R.kfit.n_prints,
                 std::sqrt(R.var_at_start), (long long)R.size, R.median_touch > 0 ? R.size / R.median_touch : 0.0,

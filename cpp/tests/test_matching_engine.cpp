@@ -440,3 +440,44 @@ TEST_CASE_TEMPLATE("add_before inserts ahead of a resting order", E, ENGINES) {
     CHECK(e->cancel(2) == Status::Ok);
     CHECK(e->best_bid() == kNoBid);
 }
+
+TEST_CASE("unregistered orders: matched like others, unknown to the id map, references expire") {
+    MatchingEngine::Config c = small_cfg(1 << 12, 64);
+    c.max_registered = 8;  // the map's own minimum
+    MatchingEngine e(c);
+    std::vector<MatchingEngine::OrderRef> refs;
+    CHECK(e.add_unregistered(100, Side::Bid, 50, 10).remaining == 10);
+    CHECK(e.add_limit(1, Side::Bid, 50, 4, NoFill{}, kOwnerSelf).remaining == 4);
+    CHECK(e.add_unregistered(101, Side::Bid, 50, 6).remaining == 6);
+    CHECK(e.add_before_unregistered(102, 1, 2) == Status::Ok);
+    CHECK(e.add_before_unregistered(103, 101, 2) == Status::UnknownId);
+    OrderInfo o{};
+    CHECK_FALSE(e.get(100, o));
+    CHECK(e.cancel(100) == Status::UnknownId);
+    std::vector<OrderId> ids;
+    e.for_each_ref(Side::Bid, 50, [&](MatchingEngine::OrderRef r, const OrderInfo& x) {
+        refs.push_back(r);
+        ids.push_back(x.id);
+        return true;
+    });
+    CHECK(ids == std::vector<OrderId>{100, 102, 1, 101});
+    e.reduce_ref(refs[0], 7);
+    CHECK(e.level_qty(Side::Bid, 50) == 19);
+    CHECK(e.add_before_ref(2, refs[3], 1, kOwnerSelf) == Status::Ok);
+    CHECK(e.level_own_qty(Side::Bid, 50) == 5);
+    std::vector<OrderId> hit;
+    CHECK(e.add_ioc(900, Side::Ask, 50, 10, [&](const Fill& f) { hit.push_back(f.maker_id); }).filled == 10);
+    CHECK(hit == std::vector<OrderId>{100, 102, 1});
+    CHECK_FALSE(e.alive(refs[0], 100));
+    CHECK(e.alive(refs[3], 101));
+    e.add_unregistered(104, Side::Ask, 60, 1);  // may reuse a freed slot
+    e.add_unregistered(105, Side::Ask, 60, 1);
+    CHECK_FALSE(e.alive(refs[0], 100));
+    e.cancel_ref(refs[3]);
+    CHECK_FALSE(e.alive(refs[3], 101));
+    CHECK(e.level_order_count(Side::Bid, 50) == 2);
+    // A full id map refuses registered orders only.
+    for (OrderId id = 10; e.add_limit(id, Side::Bid, 40, 1).status == Status::Ok;) ++id;
+    CHECK(e.level_order_count(Side::Bid, 40) == 6);
+    CHECK(e.add_unregistered(106, Side::Bid, 40, 1).status == Status::Ok);
+}

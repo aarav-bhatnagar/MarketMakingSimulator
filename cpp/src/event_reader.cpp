@@ -83,6 +83,15 @@ void EventReader::close() {
     header_ = EvtHeader{};
 }
 
+void EventReader::rewind() {
+    if (!in_.is_open()) return;
+    in_.clear();
+    error_.clear();
+    read_ = 0;
+    open_ = static_cast<bool>(in_.seekg(static_cast<std::streamoff>(sizeof header_)));
+    if (!open_) error_ = "cannot seek in the .evt file";
+}
+
 std::size_t EventReader::read(Event* out, std::size_t max) {
     if (!open_) return 0;
     const std::uint64_t want64 = std::min<std::uint64_t>(max, events_remaining());

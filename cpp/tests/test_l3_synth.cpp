@@ -414,3 +414,84 @@ TEST_CASE("l3_synth: A1-B2 trades-first group order and last_depth_exch_ts") {
     CHECK(s.last_depth_exch_ts(Side::Ask, 100) == 2000);
     CHECK(s.last_depth_exch_ts(Side::Ask, 555) == 0);
 }
+
+// The optimised engine holds phantom orders by reference, v0 holds them by id (M9). With our
+// own orders resting, placed, rotated and cancelled in between, every queue must stay equal.
+TEST_CASE("l3_synth: phantom orders by reference equal v0 with own orders in the book") {
+    SynthConfig sc;
+    sc.seed = 11;
+    sc.n_events = 30'000;
+    sc.snapshot_depth = 60;
+    sc.p_reconnect = 1e-3;
+    const auto events = make_synthetic_events(sc);
+    for (CancelModel m : {CancelModel::Uniform, CancelModel::Back, CancelModel::Front}) {
+        CAPTURE(to_string(m));
+        MatchingEngine::Config ec = ecfg();
+        ec.max_registered = 16;  // only our orders are in the id map
+        MatchingEngine eng(ec);
+        RefMatchingEngine ref(RefMatchingEngine::Config{ec.max_orders});
+        L3Synth<MatchingEngine> s(eng, scfg(m, 3));
+        L3Synth<RefMatchingEngine> r(ref, scfg(m, 3));
+        OrderId own[2] = {0, 0}, next = 0;
+        std::vector<Fill> fa, fb;
+        std::uint64_t own_fills = 0;
+        bool same = true;
+        for (std::size_t i = 0; same && i < events.size(); ++i) {
+            const Event& e = events[i];
+            const int si = e.side & 1;
+            OrderInfo a{}, b{};
+            const bool live = own[si] != 0 && eng.get(own[si], a);
+            REQUIRE(live == (own[si] != 0 && ref.get(own[si], b)));
+            if (i % 97 == 0) {
+                if (live) {
+                    REQUIRE(eng.cancel(own[si]) == Status::Ok);
+                    REQUIRE(ref.cancel(own[si]) == Status::Ok);
+                }
+                const Px px = si == 0 ? eng.best_bid() : eng.best_ask();
+                if (valid_px(px) && px != kNoBid) {
+                    own[si] = ++next;
+                    eng.add_limit(next, static_cast<Side>(si), px, 5, NoFill{}, kOwnerSelf);
+                    ref.add_limit(next, static_cast<Side>(si), px, 5, NoFill{}, kOwnerSelf);
+                }
+            } else if (live && i % 31 == 0) {
+                const Qty ra = s.rotate_front_phantom(a.side, a.px, 7);
+                REQUIRE(ra == r.rotate_front_phantom(a.side, a.px, 7));
+            }
+            fa.clear();
+            fb.clear();
+            const auto ga = [&](const Fill& f) { fa.push_back(f); };
+            const auto gb = [&](const Fill& f) { fb.push_back(f); };
+            if (e.is_book()) {
+                const Placement pl{own[si], 3};
+                s.apply_book(e, pl, ga);
+                r.apply_book(e, pl, gb);
+            } else {
+                s.on_event(e, ga);
+                r.on_event(e, gb);
+            }
+            same = fa == fb && eng.order_count() == ref.order_count();
+            for (const Fill& f : fa) own_fills += f.maker_owner == kOwnerSelf;
+            if (i % 500 == 0)
+                for (Side sd : {Side::Bid, Side::Ask}) {
+                    std::vector<OrderInfo> qa, qb;
+                    eng.for_each_level(sd, [&](const LevelView& lv) {
+                        eng.for_each_order(sd, lv.px, [&](const OrderInfo& o) { return qa.push_back(o), true; });
+                        return true;
+                    });
+                    ref.for_each_level(sd, [&](const LevelView& lv) {
+                        ref.for_each_order(sd, lv.px, [&](const OrderInfo& o) { return qb.push_back(o), true; });
+                        return true;
+                    });
+                    same = same && qa == qb;
+                }
+        }
+        CHECK(same);
+        CHECK(own_fills > 0);
+        CHECK(s.stats().phantom_adds_ahead > 0);
+        CHECK(s.stats().phantom_adds_ahead == r.stats().phantom_adds_ahead);
+        CHECK(s.stats().rotated_qty > 0);
+        CHECK(s.stats().engine_errors == 0);
+        CHECK(r.stats().engine_errors == 0);
+        CHECK(s.stats().v_mismatch == 0);
+    }
+}

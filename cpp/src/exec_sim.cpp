@@ -30,31 +30,6 @@ const char* to_string(FillSource s) noexcept {
     return "?";
 }
 
-void find_reconnect_gaps(std::span<const Event> ev, std::vector<GapRange>& out) {
-    out.clear();
-    bool seen_book = false, in_snap = false, mid_day = false;
-    Ts last_book_ts = 0, last_snap_ts = 0, begin = 0;
-    for (const Event& e : ev) {
-        if (!e.is_book()) continue;
-        if (e.is_snapshot()) {
-            if (!in_snap) {
-                in_snap = true;
-                mid_day = seen_book;
-                begin = last_book_ts;
-            }
-            last_snap_ts = e.local_ts_us;
-        } else {
-            if (in_snap) {
-                in_snap = false;
-                if (mid_day) out.push_back(GapRange{begin, last_snap_ts});
-            }
-            seen_book = true;
-            last_book_ts = e.local_ts_us;
-        }
-    }
-    if (in_snap && mid_day) out.push_back(GapRange{begin, last_snap_ts});
-}
-
 namespace {
 L3SynthConfig synth_cfg(const ExecConfig& c) {
     L3SynthConfig s;
@@ -63,13 +38,19 @@ L3SynthConfig synth_cfg(const ExecConfig& c) {
     s.day = c.day;
     return s;
 }
+// Only our own orders are in the engine's id map.
+MatchingEngine::Config engine_cfg(const ExecConfig& c) {
+    MatchingEngine::Config e = c.engine;
+    if (e.max_registered == 0) e.max_registered = 4 * ExecSim::kMaxOwn;
+    return e;
+}
 constexpr Side opposite(Side s) noexcept { return s == Side::Bid ? Side::Ask : Side::Bid; }
 // Is price a at least as aggressive as b for a resting order on side s?
 constexpr bool better(Side s, Px a, Px b) noexcept { return s == Side::Bid ? a > b : a < b; }
 }  // namespace
 
 ExecSim::ExecSim(const ExecConfig& cfg)
-    : cfg_(cfg), eng_(cfg.engine), synth_(eng_, synth_cfg(cfg)), lat_(cfg.latency),
+    : cfg_(cfg), eng_(engine_cfg(cfg)), synth_(eng_, synth_cfg(cfg)), lat_(cfg.latency),
       pf_(cfg.tick_size, cfg.lot_size, cfg.series_reserve) {
     reports_.reserve(4 * kMaxOwn);
     gaps_.reserve(64);
@@ -408,7 +389,7 @@ void ExecSim::on_trade(const Event& e) {
         const int s = live_[static_cast<std::size_t>(i)];
         const Own& o = own_[static_cast<std::size_t>(s)];
         if (o.st != St::Active || o.side != maker || better(maker, p, o.px) || eligible(o, T)) continue;
-        pulled[static_cast<std::size_t>(np++)] = Pulled{s, 0};
+        pulled[static_cast<std::size_t>(np++)] = Pulled{s, MatchingEngine::kNoRef, 0};
     }
     if (np == 0) {
         synth_.on_event(e, fw);
@@ -423,13 +404,14 @@ void ExecSim::on_trade(const Event& e) {
         Pulled& pk = pulled[static_cast<std::size_t>(k)];
         const Own& o = own_[static_cast<std::size_t>(pk.slot)];
         bool after = false;
-        eng_.for_each_order(o.side, o.px, [&](const OrderInfo& x) {
+        eng_.for_each_ref(o.side, o.px, [&](MatchingEngine::OrderRef ref, const OrderInfo& x) {
             if (!after) {
                 after = x.id == o.id;
                 return true;
             }
             if (is_pulled(x.id)) return true;
-            pk.anchor = x.id;
+            pk.anchor = ref;
+            pk.anchor_id = x.id;
             return false;
         });
     }
@@ -442,11 +424,10 @@ void ExecSim::on_trade(const Event& e) {
     for (int k = 0; k < np; ++k) {  // successor gone -> it and everything ahead traded
         Pulled& pk = pulled[static_cast<std::size_t>(k)];
         const Own& o = own_[static_cast<std::size_t>(pk.slot)];
-        OrderInfo info{};
-        if (pk.anchor != 0 && eng_.get(pk.anchor, info) && info.side == o.side && info.px == o.px) continue;
-        pk.anchor = 0;
-        eng_.for_each_order(o.side, o.px, [&](const OrderInfo& x) {
-            pk.anchor = x.id;
+        if (pk.anchor != MatchingEngine::kNoRef && eng_.alive(pk.anchor, pk.anchor_id)) continue;
+        pk.anchor = MatchingEngine::kNoRef;
+        eng_.for_each_ref(o.side, o.px, [&](MatchingEngine::OrderRef ref, const OrderInfo&) {
+            pk.anchor = ref;
             return false;
         });
     }
@@ -457,7 +438,7 @@ void ExecSim::on_trade(const Event& e) {
     for (int k = 0; k < np; ++k) {
         const Pulled& pk = pulled[static_cast<std::size_t>(k)];
         const Own& o = own_[static_cast<std::size_t>(pk.slot)];
-        const Status st = pk.anchor != 0 ? eng_.add_before(o.id, pk.anchor, o.qty, kOwnerSelf)
+        const Status st = pk.anchor != MatchingEngine::kNoRef ? eng_.add_before_ref(o.id, pk.anchor, o.qty, kOwnerSelf)
                                          : eng_.add_limit(o.id, o.side, o.px, o.qty, NoFill{}, kOwnerSelf).status;
         if (st != Status::Ok) ++st_.engine_errors;
     }
@@ -610,7 +591,11 @@ void ExecSim::on_book(const Event& e) {
         recompute_bounds();
     }
     // 2) time-weighted split of an increase at our level (A1-B3), one placement per order.
-    std::array<std::pair<OrderId, Qty>, kMaxOwn> want;
+    struct Want {
+        OrderId id;
+        Qty ahead;
+    };
+    std::array<Want, kMaxOwn> want;  // not initialised: this runs for every book row
     int nw = 0;
     int rec_slot = -1;
     for (int i = 0; i < n_live_; ++i) {
@@ -645,15 +630,14 @@ void ExecSim::on_book(const Event& e) {
     }
     // FIFO among our orders at one level = id order. Cumulative ahead c_k = max(a_1..a_k);
     // c_k - c_{k-1} goes directly ahead of order k.
-    std::array<Placement, kMaxOwn> pls;
     int np = 0;
     if (nw > 1)
-        std::sort(want.begin(), want.begin() + nw, [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::sort(want.begin(), want.begin() + nw, [](const Want& a, const Want& b) { return a.id < b.id; });
     Qty cum = 0;
     for (int k = 0; k < nw; ++k) {
         const auto [id, a] = want[static_cast<std::size_t>(k)];
         if (a <= cum) continue;
-        pls[static_cast<std::size_t>(np++)] = Placement{id, a - cum};
+        pls_[static_cast<std::size_t>(np++)] = Placement{id, a - cum};
         cum = a;
     }
     // 3) decrease at a level where our order rests: record the ahead/behind split of the
@@ -661,7 +645,7 @@ void ExecSim::on_book(const Event& e) {
     Qty a_before = -1;
     if (X < V && rec_slot >= 0) a_before = phantom_ahead(own_[static_cast<std::size_t>(rec_slot)]);
     const OrderId rec_id = rec_slot >= 0 ? own_[static_cast<std::size_t>(rec_slot)].id : 0;
-    synth_.apply_book(e, std::span<const Placement>(pls.data(), static_cast<std::size_t>(np)), fw);
+    synth_.apply_book(e, std::span<const Placement>(pls_.data(), static_cast<std::size_t>(np)), fw);
     if (a_before >= 0) {
         const int sl = find_slot(rec_id);
         if (sl >= 0) {

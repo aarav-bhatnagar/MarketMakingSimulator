@@ -52,6 +52,7 @@
 
 #include "mmsim/id_map.hpp"
 #include "mmsim/order_pool.hpp"
+#include "mmsim/prefetch.hpp"
 #include "mmsim/types.hpp"
 
 namespace mmsim {
@@ -133,6 +134,10 @@ struct MeOp {
 static_assert(sizeof(MeOp) == 32);
 
 namespace detail {
+constexpr std::uint64_t mask_upto(int i) noexcept {  // bits [0, i]
+    return i == 63 ? ~std::uint64_t{0} : (std::uint64_t{1} << (i + 1)) - 1;
+}
+constexpr std::uint64_t mask_from(int i) noexcept { return ~std::uint64_t{0} << i; }  // bits [i, 63]
 // Two-level occupancy bitmap: one bit per tick, one summary bit per 64-bit word.
 class Bitmap2 {
 public:
@@ -181,6 +186,48 @@ private:
     std::vector<std::uint64_t> sum_;
     int n_ = 0;
 };
+
+inline int Bitmap2::highest_at_or_below(int i) const noexcept {
+    if (i < 0) return -1;
+    int w = i >> 6;
+    const std::uint64_t m = bits_[static_cast<std::size_t>(w)] & mask_upto(i & 63);
+    if (m) return (w << 6) + 63 - std::countl_zero(m);
+    if (w == 0) return -1;
+    --w;
+    int s = w >> 6;
+    std::uint64_t sm = sum_[static_cast<std::size_t>(s)] & mask_upto(w & 63);
+    for (;;) {
+        if (sm) {
+            const int word = (s << 6) + 63 - std::countl_zero(sm);
+            return (word << 6) + 63 - std::countl_zero(bits_[static_cast<std::size_t>(word)]);
+        }
+        if (s == 0) return -1;
+        --s;
+        sm = sum_[static_cast<std::size_t>(s)];
+    }
+}
+
+inline int Bitmap2::lowest_at_or_above(int i) const noexcept {
+    if (i >= n_) return n_;
+    if (i < 0) i = 0;
+    int w = i >> 6;
+    const std::uint64_t m = bits_[static_cast<std::size_t>(w)] & mask_from(i & 63);
+    if (m) return (w << 6) + std::countr_zero(m);
+    const int nwords = n_ >> 6;
+    if (w + 1 >= nwords) return n_;
+    ++w;
+    int s = w >> 6;
+    const int nsum = static_cast<int>(sum_.size());
+    std::uint64_t sm = sum_[static_cast<std::size_t>(s)] & mask_from(w & 63);
+    for (;;) {
+        if (sm) {
+            const int word = (s << 6) + std::countr_zero(sm);
+            return (word << 6) + std::countr_zero(bits_[static_cast<std::size_t>(word)]);
+        }
+        if (++s >= nsum) return n_;
+        sm = sum_[static_cast<std::size_t>(s)];
+    }
+}
 }  // namespace detail
 
 // ====================================================================== optimised
@@ -193,6 +240,7 @@ public:
         int window_ticks = kDefaultWindow;       // rounded up to a multiple of 4096
         std::size_t max_orders = std::size_t{1} << 20;  // live resting orders
         std::size_t far_reserve = 4096;          // far-store capacity per side
+        std::size_t max_registered = 0;          // orders in the id map; 0 = max_orders
     };
 
     MatchingEngine() : MatchingEngine(Config{}) {}
@@ -206,9 +254,9 @@ public:
         if (qty <= 0) return reject(Status::InvalidQty);
         if (!valid_px(px)) return reject(Status::InvalidPrice);
         if (ids_.find(id) != IdMap::kEmpty) return reject(Status::DuplicateId);
-        if (pool_.full()) return reject(Status::PoolFull);
+        if (pool_.full() || ids_.size() >= ids_.max_entries()) return reject(Status::PoolFull);
         ++stats_.adds;
-        const ExecResult r = place(id, side, px, qty, on_fill, owner);
+        const ExecResult r = place(id, side, px, qty, on_fill, owner, true);
         if (dirty_) maybe_recenter();
         return r;
     }
@@ -241,29 +289,8 @@ public:
         const std::uint32_t nb = ids_.find(before);
         if (nb == IdMap::kEmpty) return reject(Status::UnknownId).status;
         if (ids_.find(id) != IdMap::kEmpty) return reject(Status::DuplicateId).status;
-        if (pool_.full()) return reject(Status::PoolFull).status;
-        ++stats_.adds;
-        const std::uint32_t n = pool_.alloc();
-        ids_.insert(id, n);
-        Node& b = pool_[nb];
-        Queue& q = queue_of(b);
-        Node& o = pool_[n];
-        o.id = id;
-        o.qty = qty;
-        o.px = b.px;
-        o.next = nb;
-        o.prev = b.prev;
-        o.side = b.side;
-        o.owner = owner;
-        o.pad = 0;
-        if (b.prev != kNil)
-            pool_[b.prev].next = n;
-        else
-            q.head = n;
-        b.prev = n;
-        ++q.count;
-        q.qty += qty;
-        if (owner) q.own_qty += qty;
+        if (pool_.full() || ids_.size() >= ids_.max_entries()) return reject(Status::PoolFull).status;
+        insert_before(id, nb, qty, owner, true);
         return Status::Ok;
     }
 
@@ -273,9 +300,96 @@ public:
         ++stats_.cancels;
         unlink_order(n);
         ids_.erase(id);
-        pool_.release(n);
+        free_node(n);
         if (dirty_) maybe_recenter();
         return Status::Ok;
+    }
+
+    // ---- orders by reference (M9). l3_synth owns millions of phantom orders whose ids come
+    // from its own counter and which it only reaches by walking a level, so the id map would
+    // cost several cache misses per order for nothing. An unregistered order rests, matches
+    // and reports fills like any other, but cancel(id), modify(id), get(id) and add_before(id)
+    // do not know it. Its id must be non-zero and never used before (not checked).
+    // A reference (pool index) is valid while its order rests; alive(ref, id) tells.
+    using OrderRef = std::uint32_t;
+    static constexpr OrderRef kNoRef = kNil;
+
+    template <class F = NoFill>
+    ExecResult add_unregistered(OrderId id, Side side, Px px, Qty qty, F&& on_fill = F{},
+                                std::uint8_t owner = kOwnerExchange) noexcept {
+        if (qty <= 0) return reject(Status::InvalidQty);
+        if (!valid_px(px)) return reject(Status::InvalidPrice);
+        if (pool_.full()) return reject(Status::PoolFull);
+        ++stats_.adds;
+        const ExecResult r = place(id, side, px, qty, on_fill, owner, false);
+        if (dirty_) maybe_recenter();
+        return r;
+    }
+    // add_before with an unregistered new order and a registered `before`.
+    Status add_before_unregistered(OrderId id, OrderId before, Qty qty, std::uint8_t owner = kOwnerExchange) noexcept {
+        if (qty <= 0) return reject(Status::InvalidQty).status;
+        const std::uint32_t nb = ids_.find(before);
+        if (nb == IdMap::kEmpty) return reject(Status::UnknownId).status;
+        if (pool_.full()) return reject(Status::PoolFull).status;
+        insert_before(id, nb, qty, owner, false);
+        return Status::Ok;
+    }
+    // add_before ahead of a live reference; the new order is registered.
+    Status add_before_ref(OrderId id, OrderRef before, Qty qty, std::uint8_t owner = kOwnerExchange) noexcept {
+        if (qty <= 0) return reject(Status::InvalidQty).status;
+        if (ids_.find(id) != IdMap::kEmpty) return reject(Status::DuplicateId).status;
+        if (pool_.full() || ids_.size() >= ids_.max_entries()) return reject(Status::PoolFull).status;
+        insert_before(id, before, qty, owner, true);
+        return Status::Ok;
+    }
+    // Cancels, or lowers the quantity to new_qty (0 < new_qty <= current; priority kept), of
+    // a live reference.
+    void cancel_ref(OrderRef n) noexcept {
+        ++stats_.cancels;
+        const Node& o = pool_[n];
+        if (o.registered) ids_.erase(o.id);
+        unlink_order(n);
+        free_node(n);
+        if (dirty_) maybe_recenter();
+    }
+    void reduce_ref(OrderRef n, Qty new_qty) noexcept {
+        ++stats_.modifies;
+        Node& o = pool_[n];
+        const Qty d = o.qty - new_qty;
+        o.qty = new_qty;
+        Queue& q = queue_of(o);
+        q.qty -= d;
+        if (o.owner) q.own_qty -= d;
+    }
+    // Does the order `id` that had this reference still rest?
+    [[nodiscard]] bool alive(OrderRef n, OrderId id) const noexcept { return pool_[n].id == id; }
+    // for_each_order with references: fn(OrderRef, const OrderInfo&) -> bool.
+    template <class Fn>
+    void for_each_ref(Side side, Px px, Fn&& fn) const {
+        const Queue* q = find_queue(side, px);
+        if (!q) return;
+        for (std::uint32_t i = q->head; i != kNil; i = pool_[i].next)
+            if (!fn(i, info(pool_[i]))) return;
+    }
+    template <class Fn>
+    void for_each_ref_rev(Side side, Px px, Fn&& fn) const {
+        const Queue* q = find_queue(side, px);
+        if (!q) return;
+        for (std::uint32_t i = q->tail; i != kNil; i = pool_[i].prev)
+            if (!fn(i, info(pool_[i]))) return;
+    }
+    // Prefetch the queue of a level; later, the two end orders of that queue.
+    void prefetch_level(Side side, Px px) const noexcept {
+        const std::int64_t i = static_cast<std::int64_t>(px) - base_;
+        if (static_cast<std::uint64_t>(i) < static_cast<std::uint64_t>(w_)) prefetch(&book(side).lv[static_cast<std::size_t>(i)]);
+    }
+    void prefetch_orders(Side side, Px px) const noexcept {
+        const std::int64_t i = static_cast<std::int64_t>(px) - base_;
+        if (static_cast<std::uint64_t>(i) >= static_cast<std::uint64_t>(w_)) return;
+        const Queue& q = book(side).lv[static_cast<std::size_t>(i)];
+        if (q.head == kNil) return;
+        prefetch(&pool_[q.head]);
+        prefetch(&pool_[q.tail]);
     }
 
     template <class F = NoFill>
@@ -300,8 +414,8 @@ public:
         const std::uint8_t owner = o.owner;
         unlink_order(n);
         ids_.erase(id);
-        pool_.release(n);
-        const ExecResult r = place(id, side, px, qty, on_fill, owner);
+        free_node(n);
+        const ExecResult r = place(id, side, px, qty, on_fill, owner, true);
         if (dirty_) maybe_recenter();
         return r;
     }
@@ -348,14 +462,15 @@ public:
 
 private:
     struct Node {  // 32 bytes, one pool slot
-        OrderId id;
+        OrderId id;  // 0 in a free slot that was used before
         Qty qty;
         Px px;
         std::uint32_t next;
         std::uint32_t prev;
         Side side;
         std::uint8_t owner;
-        std::uint16_t pad;
+        bool registered;  // in ids_
+        std::uint8_t pad;
     };
     static_assert(sizeof(Node) == 32);
     struct Queue {  // 32 bytes, one ladder slot
@@ -409,6 +524,38 @@ private:
         return &b.lv[static_cast<std::size_t>(b.best)];
     }
 
+    void free_node(std::uint32_t n) noexcept {
+        pool_[n].id = 0;
+        pool_.release(n);
+    }
+
+    // Rests a new order directly ahead of node nb (checks are done by the caller).
+    void insert_before(OrderId id, std::uint32_t nb, Qty qty, std::uint8_t owner, bool reg) noexcept {
+        ++stats_.adds;
+        const std::uint32_t n = pool_.alloc();
+        if (reg) ids_.insert(id, n);
+        Node& b = pool_[nb];
+        Queue& q = queue_of(b);
+        Node& o = pool_[n];
+        o.id = id;
+        o.qty = qty;
+        o.px = b.px;
+        o.next = nb;
+        o.prev = b.prev;
+        o.side = b.side;
+        o.owner = owner;
+        o.registered = reg;
+        o.pad = 0;
+        if (b.prev != kNil)
+            pool_[b.prev].next = n;
+        else
+            q.head = n;
+        b.prev = n;
+        ++q.count;
+        q.qty += qty;
+        if (owner) q.own_qty += qty;
+    }
+
     // Matches a taker against the opposite side up to limit; returns the unfilled qty.
     template <bool TakerBuy, class F>
     Qty match(OrderId taker, Px limit, Qty qty, F& on_fill) noexcept {
@@ -433,8 +580,8 @@ private:
                 on_fill(Fill{o.id, taker, x, o.qty, px, kMakerSide, o.owner});
                 if (o.qty != 0) break;  // taker exhausted on a partial maker fill
                 const std::uint32_t nx = o.next;
-                ids_.erase(o.id);
-                pool_.release(i);
+                if (o.registered) ids_.erase(o.id);
+                free_node(i);
                 --q->count;
                 i = nx;
                 if (i == kNil || qty == 0) break;
@@ -451,23 +598,23 @@ private:
     }
 
     template <class F>
-    ExecResult place(OrderId id, Side side, Px px, Qty qty, F& on_fill, std::uint8_t owner) noexcept {
+    ExecResult place(OrderId id, Side side, Px px, Qty qty, F& on_fill, std::uint8_t owner, bool reg) noexcept {
         Qty rem;
         if (side == Side::Bid) {
             rem = match<true>(id, px, qty, on_fill);
-            if (rem > 0) rest<true>(id, px, rem, owner);
+            if (rem > 0) rest<true>(id, px, rem, owner, reg);
         } else {
             rem = match<false>(id, px, qty, on_fill);
-            if (rem > 0) rest<false>(id, px, rem, owner);
+            if (rem > 0) rest<false>(id, px, rem, owner, reg);
         }
         return {Status::Ok, qty - rem, rem};
     }
 
     template <bool IsBid>
-    void rest(OrderId id, Px px, Qty qty, std::uint8_t owner) noexcept {
+    void rest(OrderId id, Px px, Qty qty, std::uint8_t owner, bool reg) noexcept {
         Book& b = IsBid ? bid_ : ask_;
         const std::uint32_t n = pool_.alloc();  // availability checked by the caller
-        ids_.insert(id, n);
+        if (reg) ids_.insert(id, n);
         if (!base_valid_) [[unlikely]] {
             base_ = static_cast<std::int64_t>(px) - w_ / 2;
             base_valid_ = true;
@@ -497,6 +644,7 @@ private:
         o.prev = q->tail;
         o.side = IsBid ? Side::Bid : Side::Ask;
         o.owner = owner;
+        o.registered = reg;
         o.pad = 0;
         if (q->tail != kNil)
             pool_[q->tail].next = n;
@@ -575,6 +723,84 @@ private:
     std::vector<FarLevel> scratch_;
     EngineStats stats_;
 };
+
+// ---- small hot functions, inline because every replayed event runs them
+inline Px MatchingEngine::best_bid() const noexcept {
+    if (!bid_.far.empty()) {
+        const Px f = bid_.far.back().px;
+        if (bid_.best < 0 || static_cast<std::int64_t>(f) >= base_ + w_) return f;
+    }
+    return bid_.best >= 0 ? static_cast<Px>(base_ + bid_.best) : kNoBid;
+}
+
+inline Px MatchingEngine::best_ask() const noexcept {
+    if (!ask_.far.empty()) {
+        const Px f = ask_.far.front().px;
+        if (ask_.best >= w_ || static_cast<std::int64_t>(f) < base_) return f;
+    }
+    return ask_.best < w_ ? static_cast<Px>(base_ + ask_.best) : kNoAsk;
+}
+
+inline const MatchingEngine::Queue* MatchingEngine::find_queue(Side side, Px px) const noexcept {
+    if (!base_valid_) return nullptr;
+    const Book& b = book(side);
+    const std::int64_t i = static_cast<std::int64_t>(px) - base_;
+    if (static_cast<std::uint64_t>(i) < static_cast<std::uint64_t>(w_)) {
+        const Queue& q = b.lv[static_cast<std::size_t>(i)];
+        return q.count ? &q : nullptr;
+    }
+    auto it = std::lower_bound(b.far.begin(), b.far.end(), px, [](const FarLevel& a, Px p) { return a.px < p; });
+    return (it != b.far.end() && it->px == px) ? &it->q : nullptr;
+}
+
+inline Qty MatchingEngine::level_qty(Side side, Px px) const noexcept {
+    const Queue* q = find_queue(side, px);
+    return q ? q->qty : 0;
+}
+inline Qty MatchingEngine::level_own_qty(Side side, Px px) const noexcept {
+    const Queue* q = find_queue(side, px);
+    return q ? q->own_qty : 0;
+}
+inline MatchingEngine::Queue& MatchingEngine::queue_of(const Node& o) noexcept {
+    Book& b = book(o.side);
+    const std::int64_t i = static_cast<std::int64_t>(o.px) - base_;
+    if (static_cast<std::uint64_t>(i) < static_cast<std::uint64_t>(w_)) return b.lv[static_cast<std::size_t>(i)];
+    auto it = std::lower_bound(b.far.begin(), b.far.end(), o.px, [](const FarLevel& a, Px p) { return a.px < p; });
+    return it->q;  // the order exists, so its level does
+}
+
+inline void MatchingEngine::unlink_order(std::uint32_t n) noexcept {
+    const Node& o = pool_[n];
+    Book& b = book(o.side);
+    const std::int64_t i = static_cast<std::int64_t>(o.px) - base_;
+    Queue* q;
+    std::ptrdiff_t far_idx = -1;
+    if (static_cast<std::uint64_t>(i) < static_cast<std::uint64_t>(w_)) [[likely]] {
+        q = &b.lv[static_cast<std::size_t>(i)];
+    } else {
+        auto it = std::lower_bound(b.far.begin(), b.far.end(), o.px, [](const FarLevel& a, Px p) { return a.px < p; });
+        far_idx = it - b.far.begin();
+        q = &it->q;
+    }
+    if (o.prev != kNil)
+        pool_[o.prev].next = o.next;
+    else
+        q->head = o.next;
+    if (o.next != kNil)
+        pool_[o.next].prev = o.prev;
+    else
+        q->tail = o.prev;
+    --q->count;
+    q->qty -= o.qty;
+    if (o.owner) q->own_qty -= o.qty;
+    if (q->count == 0) {
+        *q = kEmptyQueue;
+        if (o.side == Side::Bid)
+            level_emptied<true>(b, o.px, far_idx);
+        else
+            level_emptied<false>(b, o.px, far_idx);
+    }
+}
 
 // ============================================================================ v0
 class RefMatchingEngine {
