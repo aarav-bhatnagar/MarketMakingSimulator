@@ -242,6 +242,13 @@ Everything is configurable. These are the defaults:
 - `σ` is an EWMA of mid returns (half-life configurable).
 - `k` is calibrated per day from the warm-up period's **market trade prints' distance to mid**, `λ(δ) = A·e^{−kδ}` (not from our own fills, so no trading is needed in the warm-up). It is fitted on that day's **first 30 min only**, and that period is excluded from scoring.
 - **Requoting** happens when the target price moves ≥ `requote_ticks` or after `max_quote_age_ms`.
+- **M5 implementation details (strategy_as / mmsim; flagged for `backtest-auditor`).**
+  - Units: prices in ticks; σ² is the variance rate of the mid in ticks²/s (debiased EWMA of Δmid²/Δt over `decision_ms` grid samples, a gap or invalid book restarts the return chain); τ in seconds; `q_unit` = the order size.
+  - Decisions happen on the local-time grid T = k·`decision_ms` (default 100 ms) with the state after every event with `local_ts ≤ T`; orders are decided at T (arrival T + latency). One order per side.
+  - k: OLS of ln N(dist ≥ d) on d over half-tick bins of the warm-up prints' distance to the exchange mid before their `local_ts` group, using bins with ≥ `k_min_count` prints and d ≤ `k_fit_max_ticks` (default 20); fallback `k_default`. The warm-up ends at first event + 30 min rounded up to a whole minute; scoring and the 1-min series start there, flat.
+  - Inventory: a side is withdrawn when one more fill would put |q| over q_max (`q_max_units`·q_unit); a new order is also blocked unless position + every working order on that side (incl. cancels in flight) + the order ≤ q_max, so max |q| ≤ q_max always holds.
+  - Spread capture uses the exchange mid before the filling `local_ts` group; adverse selection uses the mid at the first grid time ≥ fill + 1 s.
+  - ML hook: `signal_ticks` = ŝ·s/tick, so `r' = r + α·signal_ticks` is the formula above in ticks. Spread skew adds β·|signal_ticks| to the ask when the signal is positive and to the bid when it is negative.
 
 **AS + ML:**
 

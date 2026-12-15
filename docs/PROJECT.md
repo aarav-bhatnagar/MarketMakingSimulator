@@ -193,8 +193,11 @@ Modules: `latency.hpp`, `fees.hpp`, `portfolio.hpp`, `exec_sim.hpp/.cpp`, plus t
 107 post-only rejects, 2,658 already-reflected prints (220 used a recorded decrease), 0 gaps in this slice, 0 engine errors, 0 ineligible fills.
 
 ## 7. Strategy & ML
-*Pending (M5–M7).* This section will cover:
-- the AS implementation and calibration of σ and k;
+**AS baseline (M5, `cpp/include/mmsim/strategy_as.hpp`, `cpp/apps/mmsim.cpp`).** Rolling-horizon AS in tick units: `r = s − q·γ·σ²·τ + α·signal_ticks`, `δ = γσ²τ + (2/γ)ln(1+γ/k)`, bid = ⌊r − δ/2⌋, ask = ⌈r + δ/2⌉, clamped so neither crosses the exchange touch. σ² is a debiased EWMA variance rate (ticks²/s) on the 100 ms grid; k is fitted per day on the 30-min warm-up prints (see the decision log); order size is a fixed notional capped at 5% of the warm-up median touch (A1-N4); q is in order-size units and |q| ≤ q_max is a hard worst-case guard. `mmsim <config> <evt>` writes `results/runs/<UTC>_<name>_<SYM>_<date>/` with config.json, meta.json (git hash, engine version, SHA-256 of the `.evt` and its sidecar), pnl_1min.csv, fills.csv and summary.json (fills, fees, PnL decomposition: spread capture, inventory, maker fees, EOD exit cost, 1 s adverse selection). Arms: `as`, `flat`, `fill_matched`.
+
+Smoke run (dev day, defaults in `configs/as_default.json`, untuned, first 90 min of BTCUSDT 2024-12-01, run `20261215T012150Z_as_default_BTCUSDT_20241201`): 2,245 fills, max |q| 50 = q_max, net −319.5 USDT, of which maker fees −221.8, spread capture +11.1, inventory −108.1, EOD exit −0.7; ledger, engine and q_max checks OK. Sanity sweep on the same hour: γ = 0 → 2,500 fills, γ = 0.01 → 762 fills and max |q| 24 (larger γ reduces |q|); entry latency 0 / 5 / 50 ms → 2,254 / 2,245 / 2,013 fills (with zero *cancel* latency too, 2,227, i.e. fewer than at 5 ms, so the "zero latency fills more" check holds for entry latency only; the probable cause, fewer stale-quote fills, is untested). At 2 bps maker fee the untuned baseline loses money on this hour; tuning happens on dev/validation days only.
+
+Still pending (M6–M8):
 - the feature set and why each feature is there;
 - labels and horizon choice;
 - LightGBM setup;
@@ -374,6 +377,13 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | M4: gaps from an offline scan of the day (`find_reconnect_gaps`) | Detect online at snapshot start | A1-S4 defines a gap from the last book row before the snapshot, which is only known afterwards. This is a data artefact, not market information, so the sim may know it. Features still use the causal M6 rules. |
 | 2026-12-15 | M4: exact integer cash (ticks·lots, int64) and double fees | Double cash | No drift. The smoke run checks a ledger rebuilt from the reports against the portfolio exactly. |
 | 2026-12-15 | M4: jitter from a counter-based hash keyed on our message sequence number, not `std::mt19937_64` | Seeded mt19937_64 (old SPEC table) | A1-S10 asks for keyed streams and our own mapping. SPEC table updated. |
+| 2026-12-15 | M5: AS units: prices in ticks, σ² as a variance rate in ticks²/s (EWMA of Δmid²/Δt on the 100 ms local-time grid, debiased), τ in s, q in units of the order size | σ of log returns; q in lots | Keeps γ, k and τ comparable across BTC and ETH and across order sizes; the grid sample is the state after all events with `local_ts ≤ T`, as in featdump. |
+| 2026-12-15 | M5: k from OLS of ln N(dist ≥ d) on d over half-tick bins of warm-up print distance to the exchange mid, only bins with ≥ 20 prints and d ≤ `k_fit_max_ticks` (20) | MLE of an exponential; fit over all depths | An all-depth fit on BTC d1 gave k = 0.038/tick, with 235 bins out to ~117 ticks weighted equally. The cap was added after seeing that dev-day fit (k = 0.057 with it). A likely but untested cause of the long tail is that the batched depth mid lags the prints. The cap is a dev-day parameter (SPEC §7.1), flagged for the auditor. |
+| 2026-12-15 | M5: decisions on a fixed 100 ms local-time grid (`decision_ms`), one order per side, cancel/replace on the requote rule | Decide on every book batch | Same grid as features and `.sig`, so a signal stamped T is usable at the first decision ≥ T + model latency; bounded order traffic (kMaxOwn = 64 in ExecSim). |
+| 2026-12-15 | M5: the strategy enforces abs(q) ≤ q_max itself, worst case (position + every working order on that side, incl. cancels in flight + the new order) | Rely on ExecSim's q_max reject | q_max is in order-size units, and the size is only known at warm-up end (after ExecSim is built). The worst-case guard makes max abs(q) ≤ q_max a hard invariant (checked in every run). |
+| 2026-12-15 | M5: warm-up end = first event + 30 min, rounded up to a whole UTC minute; the 1-min series starts there flat | Start at exactly t0 + 30 min | Minute-aligned series line up across days and arms (paired bootstrap). |
+| 2026-12-15 | M5: input hash = full-file SHA-256, cached in `<file>.evt.sha256` (size + mtime key) | xxhash; hash on every run | hashlib-checkable (verified against Python on the stats sidecar); a 2.7 GB day is hashed once. |
+| 2026-12-15 | M5: fill-matched arm = bisection on an extra half-spread over whole-day reruns, keeping the closest fill count | Scale δ multiplicatively | An additive widening stays meaningful when δ is near zero; each rerun is deterministic. |
 
 ## 14. Timeline
 
@@ -386,6 +396,7 @@ Known from the design, and to be expanded with evidence:
 | F1 Site v1 | 2026-12-14 | `e1a36d2` | Working-paper site, 8 interactive figures (6 canvas 3D/animated), real dataset figures, Pages deploy; results still placeholders |
 | M6 Features | 2026-12-14 | (this commit) | 25-column featdump, bit-identical to Python reference on a real hour; no-lookahead perturbation test; 20.7M rows over 24 days in 92 s |
 | M4 Execution sim | 2026-12-15 | (uncommitted) | latency/fees/portfolio/exec_sim, 92 test cases pass; 1 h BTC d1 smoke run: 2,441 fills, ledger and engine checks OK |
+| M5 AS baseline (C++) | 2026-12-15 | (worktree branch) | `strategy_as` + `mmsim` (JSON config, run dir, flat/fill-matched arms); 1 h BTC d1 smoke run; not ticked (dev-day tuning pending) |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:
