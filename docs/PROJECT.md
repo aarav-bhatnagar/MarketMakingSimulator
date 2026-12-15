@@ -338,6 +338,20 @@ New `run_day` tests also cover changed future events and abs(q) ≤ q_max with c
 
 On the first 40 minutes of BTC 2024-12-01, `fills.csv` and `pnl_1min.csv` are byte-identical to those of the previous build.
 
+**Audit before freezing the settings (2026-12-15).** No pre-registration exists yet and no test day was run. The pre-registrations in the tests are made up.
+
+| Finding | Fix | Test |
+|---|---|---|
+| Critical: signal runs were not checked against the pre-registration; any model or `--exp-id` could print a test-day IC before the selections, and another `--ledger` needed no pre-registration | The prereg holds the model configuration, and a run must equal it or a listed ablation; `exp_id` is its hash; real symbols need the official ledger; the feature days must be the registered ones | 13 deviations refused, with no ledger line and no run directory |
+| Test-day IC was visible before the strategy ran | Metrics are withheld, also where the day is a later validation day, until both primary arms have finished; `walkforward --score` adds them | Withheld with no result, one arm, or a failed check; shown after both |
+| Dev days were the first four files, so `--min-test-index 6` or a missing d1 file would have tuned on d5 | Fixed dates; indices above 5 are refused | Python and C++ lists compared; missing, extra and shifted days refused |
+| An ablation's first selection file was accepted after tuning on the day had begun | Refused, whatever the reason | Guard test and end-to-end `mmsim` test |
+| `featio` read `gaps`, but `featdump` writes `gaps_us`, so labels across reconnect gaps were kept (on the dev days only 2025-02-01 has a gap, of about 1 s per symbol) | Reads `gaps_us`; a file without it is refused | Sidecar with the keys of a real one |
+| Input hashes covered the first and last 1 MB only | Full-file BLAKE2b from the cache of `mmml.data.hashes`; older dev runs can still be verified | One changed byte in the middle of a file changes the hash |
+| Is the IC of 0.45 an artefact? | `scripts/check_signal_validity.py` recomputes `obi_1` and the 1 s label from raw events with its own book, cutting the stream at each sampled time | See below |
+
+**Signal check** (dev day BTC 2025-03-01, run `20261215T181025Z_signal-validity_BTCUSDT_20250301`). At 20,000 random grid times, `obi_1` agrees exactly and the label to within 2·10⁻¹⁵. On these times the IC of `obi_1` is 0.445 and that of the LightGBM forecast 0.461 (HAC standard errors 0.009), the same with pipeline and recomputed values; over the whole day they are 0.440 and 0.452. If the label starts 6 ms after the forecast, they are 0.442 and 0.457. The IC is therefore not caused by lookahead in the feature or the label. The check does not show that the signal can be traded after fees, and this day was used for development.
+
 **M11 tests (browser simulator):**
 - **doctest** (`cpp/tests/test_backtest.cpp`, 3 cases): determinism, the trace not affecting the run, signal use (α = 0, stale, no lookahead), refusal of corrupt slices.
 - **Node** (`npm --prefix site run test:sim`), on the synthetic market: the decoded events have the SHA-256 of the generated ones; every signal value equals the imbalance formula recomputed from the events up to that time; repeated runs and a fresh instance give identical bytes; position, cash, fees and PnL rebuilt from the fill rows match the engine; invalid input is refused. With `--native DIR` it compares native `mmsim` run directories: 22 summary values bit-equal and every `fills.csv` row equal in four configurations, one with the signal (α = 1). The same held earlier on a recorded 16-minute development slice, which is not published.
@@ -481,6 +495,13 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | `mmsim` adds a `result` line (fills, checks) when a test run has finished | Accept the line written before the run; read `summary.json` of the logged run | The line before the run also exists for crashed runs, and a later repeat would come after tuning. The run directory can be moved or edited. It also gives the fill target that `fill_matched` must use. |
 | 2026-12-15 | The prereg lists every grid point for both arms; counts must be equal and selections must be listed points | One list of values per field | The two arms do not use product grids of the same shape. A list can be counted and checked directly. |
 | 2026-12-15 | The dev ledger accepts only dev days and never carries a prereg hash | Point `--prereg` to a missing file; write the hash from the freeze on | Development is not bound by the pre-registration, and one ledger holds one hash. |
+| 2026-12-15 | The experiment ID of a signal run is a hash of its model configuration | A chosen name checked against the prereg | A name can be changed to hide a repeat. `mmsim` derives its ID in the same way. |
+| 2026-12-15 | Test-day IC is computed later from the stored `.sig` files, once both primary arms have finished | Compute it and only suppress the printout; drop the test-day IC | A number that was never computed cannot leak through a log or a file. Scoring the stored predictions is no second use of the model. |
+| 2026-12-15 | Only symbols starting with `SYN` may use another ledger on non-dev days, and their files must be marked as synthetic | A `--synthetic` flag | A flag would also open real days. Unknown symbols count as real. |
+| 2026-12-15 | Selections that share a name must share the model; another model or horizon needs its own selection | Check this only when `mmsim` runs | The mistake is found at the freeze, not after the first test day. |
+| 2026-12-15 | The headline claim needs both the block-bootstrap interval and the exact day-level Wilcoxon test | Either one; the bootstrap alone | With 8 dates the minute bootstrap leans on asymptotics, and the Wilcoxon test alone ignores the size of the difference. Requiring both can only lower the false-positive rate. |
+| 2026-12-15 | Development trials are collected by a script; purposes are written by hand in `configs/dev_trial_notes.json` | A list kept by hand | A run without a purpose stops the script, so no trial is left out silently. |
+| 2026-12-15 | BLAKE2b for Python input hashes | SHA-256 as in `mmsim` | `data/hashes.json` already holds BLAKE2b hashes of the data files, so nothing has to be hashed twice. |
 
 ## 14. Timeline
 
@@ -500,6 +521,7 @@ Known from the design, and to be expanded with evidence:
 | M11 Browser simulator | 2026-12-15 | (uncommitted) | Shared day loop, WebAssembly build, site landing page, Try it on a synthetic market (241,866 events, 1.0 MB, seed 11); bit-identical to native `mmsim` in four configurations; under 0.1 s per run in headless Chrome |
 | M5 dev-day tuning, AS only | 2026-12-15 | (uncommitted) | `tune.py`; 264 full-day runs on d1-d4 in 119 min; no eligible setting profitable at base fees (run `20261215T133048Z_tune-as1`) |
 | Walk-forward blockers removed | 2026-12-15 | (uncommitted) | bp settings in `mmsim`, validation stage, grid and fill-target checks, dev-ledger rule; 141 C++ cases (debug and ASan) and 160 pytest cases pass; no test day was run |
+| Audit fixes before the freeze | 2026-12-15 | (worktree branch) | Signal runs bound to the prereg, withheld test-day metrics, fixed dev dates, gap key, full hashes, record of development trials, signal check; 142 C++ cases and 207 pytest cases pass; no test day was run |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:
