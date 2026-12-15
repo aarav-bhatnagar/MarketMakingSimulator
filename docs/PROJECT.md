@@ -350,7 +350,17 @@ On the first 40 minutes of BTC 2024-12-01, `fills.csv` and `pnl_1min.csv` are by
 | Input hashes covered the first and last 1 MB only | Full-file BLAKE2b from the cache of `mmml.data.hashes`; older dev runs can still be verified | One changed byte in the middle of a file changes the hash |
 | Is the IC of 0.45 an artefact? | `scripts/check_signal_validity.py` recomputes `obi_1` and the 1 s label from raw events with its own book, cutting the stream at each sampled time | See below |
 
-**Signal check** (dev day BTC 2025-03-01, run `20261215T181025Z_signal-validity_BTCUSDT_20250301`). At 20,000 random grid times, `obi_1` agrees exactly and the label to within 2·10⁻¹⁵. On these times the IC of `obi_1` is 0.445 and that of the LightGBM forecast 0.461 (HAC standard errors 0.009), the same with pipeline and recomputed values; over the whole day they are 0.440 and 0.452. If the label starts 6 ms after the forecast, they are 0.442 and 0.457. The IC is therefore not caused by lookahead in the feature or the label. The check does not show that the signal can be traded after fees, and this day was used for development.
+**Re-audit of these fixes (2026-12-15).** The findings above are fixed; the review found these further points.
+
+| Finding | Fix | Test |
+|---|---|---|
+| Major: a selection for d5 could name fold 6's model. Its validation-day `.sig` has a d5 header, but the model was stopped early on d5, so the run would look ahead. An ablation's model with the same horizon could run as the primary | AS+ML runs need a `signal` ledger line for this fold's test day, model, prereg and model configuration, in `mmsim` and in Python | Both scenarios end to end through `mmsim`, in the test and the validation stage; one fixture for both languages |
+| The list of development trials missed eight BTC 2024-12-01 runs in an agent worktree, one of them reported as lost, and checks in temporary directories | All are listed with their results. `--extra-root` adds run directories, and `required` runs must be found | Missing root refused; one run in two roots listed once |
+| An ablation's IC was shown once the primary arms had run | It also waits for the ablation's own AS+ML run | Four `result` lines added one at a time |
+| The tracked test ledger made the tree dirty, so a second signal run was refused | That one file is excluded, as in `mmsim` | Real git repository, also with a similarly named file |
+| Bootstrap seed and resample count were not registered | Part of `claim` (10,000 resamples) | Wrong or missing values refused |
+
+**Signal check** (dev day BTC 2025-03-01, run `20261215T181025Z_signal-validity_BTCUSDT_20250301`). At 20,000 random grid times, `obi_1` agrees exactly and the label to within 2·10⁻¹⁵. On these times the IC of `obi_1` is 0.445 and that of the LightGBM forecast 0.461 (HAC standard errors 0.009), the same with pipeline and recomputed values; over the whole day they are 0.440 and 0.452. If the label starts 6 ms after the forecast, they are 0.442 and 0.457. Lookahead in `obi_1` or in the label is therefore ruled out on these times. **Limits:** only `obi_1` and the two labels were recomputed independently. The other 21 features of the LightGBM forecast were not, so its IC is checked only on the label side. The `.evt` reader and the IC function are shared with the pipeline, so an error in either would show in both. The check does not show that the signal can be traded after fees, and this day was used for development.
 
 **M11 tests (browser simulator):**
 - **doctest** (`cpp/tests/test_backtest.cpp`, 3 cases): determinism, the trace not affecting the run, signal use (α = 0, stale, no lookahead), refusal of corrupt slices.
@@ -504,6 +514,7 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | BLAKE2b for Python input hashes | SHA-256 as in `mmsim` | `data/hashes.json` already holds BLAKE2b hashes of the data files, so nothing has to be hashed twice. |
 | 2026-12-15 | M10: `export_site.py` writes every published result into one schema with a run ID and a `stage` (development or test). The site build checks each field and refuses unknown ones, a development day labelled as test, and any series finer than 10 minutes | One file format per chart; a check in Python only | One schema lets the final test result appear without new page code, and the page says pending until then. A check in the build also covers files edited by hand. |
 | 2026-12-15 | Development studies are not shown on the site; they stay in this report and `results/summary/` | Results explorer of the AS tuning runs on the Evaluation page | The site is for results worth reporting. The tuning study (`20261215T133048Z_tune-as1`, no eligible setting profitable) is documented in `results/summary/dev_tuning_as.md`. |
+| 2026-12-15 | The ledger's `signal` line ties a model to its fold; variants are compared by model configuration, not by name | Encode the fold in the model ID of the `.sig`; compare selection names | The line is written by the run that trained the model and cannot be edited into a selection file. Ablations that change only the execution share the primary's model. |
 
 ## 14. Timeline
 

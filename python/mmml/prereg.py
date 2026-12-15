@@ -71,6 +71,7 @@ MODEL_KEYS = ("model", "objective", "features", "hparams", "seed", "num_threads"
               "early_stopping_rounds", "label_scale", "huber_delta_sd", "winsor_q", "train_stride", "control", "pool")
 REQUIRED = ("test_days", "primary_config", "grids", "horizon_us", "model_latency_us", "order_notional", "q_max_units",
             "k_method", "primary_metric", "ablations", "model", "claim", "sim_seeds", "dev_days", "dev_trials")
+BOOTSTRAP_RESAMPLES = 10_000  # SPEC 8
 ABLATION_KEYS = {"config", "selection", "horizon_us", "grids", "model"}
 
 
@@ -90,6 +91,12 @@ def model_spec(pre: dict, variant: str = "primary") -> dict:
         raise ValueError(f"ablation {variant!r} is not listed in the prereg")
     ab = pre["ablations"][variant]
     return {**pre["model"], **ab.get("model", {}), "horizon_us": ab.get("horizon_us", pre["horizon_us"])}
+
+
+def same_model(pre: dict, variant: str) -> list[str]:
+    """All variants with the model configuration of ``variant``; they can share its signal runs."""
+    want = _canonical(model_spec(pre, variant))
+    return [v for v in ("primary", *pre["ablations"]) if _canonical(model_spec(pre, v)) == want]
 
 
 def model_exp_id(spec: dict) -> str:
@@ -116,8 +123,13 @@ def _check_model(spec: dict, name: str) -> None:
 
 def _check_claim(c: dict) -> None:
     """Both tests carry the headline; every other comparison is a Holm-adjusted ablation."""
-    if not isinstance(c, dict) or set(c) != {"rule", "bootstrap_ci_level", "wilcoxon_max_p", "ablations"}:
-        raise ValueError("claim: needs exactly rule, bootstrap_ci_level, wilcoxon_max_p and ablations")
+    keys = {"rule", "bootstrap_ci_level", "bootstrap_resamples", "bootstrap_seed", "wilcoxon_max_p", "ablations"}
+    if not isinstance(c, dict) or set(c) != keys:
+        raise ValueError(f"claim: needs exactly {', '.join(sorted(keys))}")
+    if c["bootstrap_resamples"] != BOOTSTRAP_RESAMPLES:
+        raise ValueError(f"claim: bootstrap_resamples must be {BOOTSTRAP_RESAMPLES} (SPEC 8)")
+    if type(c["bootstrap_seed"]) is not int or c["bootstrap_seed"] < 0:
+        raise ValueError("claim: bootstrap_seed must be a non-negative integer")
     if c["rule"] != "both" or c["bootstrap_ci_level"] != 0.95 or c["ablations"] != "holm":
         raise ValueError('claim: rule must be "both", bootstrap_ci_level 0.95 and ablations "holm"')
     if isinstance(c["wilcoxon_max_p"], bool) or not 0 < c["wilcoxon_max_p"] <= 0.05:

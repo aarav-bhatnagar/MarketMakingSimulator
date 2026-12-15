@@ -52,7 +52,8 @@ def git_info(repo: Path = REPO_ROOT) -> dict:
         except (OSError, subprocess.SubprocessError):
             return None
 
-    status = run("status", "--porcelain")
+    # The test ledger is tracked and grows with every run, so it alone does not count (as in mmsim).
+    status = run("status", "--porcelain", "--", ".", ":(exclude)results/test_ledger.jsonl")
     return {"commit": run("rev-parse", "HEAD") or "unknown", "dirty": bool(status) if status is not None else None}
 
 

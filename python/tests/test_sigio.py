@@ -93,18 +93,18 @@ def _mini_run(tmp_path, train_dates=(20250601, 20250602, 20250603), val=20250604
     (rd / "models").mkdir()
     (rd / "config.json").write_text(json.dumps({"horizon_us": 1_000_000}))
     model_text = "tree\nversion=v4\n"
-    mpath = rd / "models" / f"BTCUSDT_{test}.txt"
+    mpath = rd / "models" / f"SYNBTC_{test}.txt"
     mpath.write_text(model_text)  # CRLF on Windows, as walkforward writes it
     sha = hashlib.sha256(model_text.encode()).hexdigest()  # FrozenModel.fingerprint
-    sd = rd / "sig" / "BTCUSDT" / f"fold_{test}"
+    sd = rd / "sig" / "SYNBTC" / f"fold_{test}"
     sig = {}
     for role, d in (("val", val), ("test", test)):
-        p = sd / f"BTCUSDT_{d}.{role}.sig"
-        write_sig(p, FIXTURE_TS, FIXTURE_VAL, d, "BTCUSDT")
+        p = sd / f"SYNBTC_{d}.{role}.sig"
+        write_sig(p, FIXTURE_TS, FIXTURE_VAL, d, "SYNBTC")
         sig[role] = file_hash(p)
-    fold = {"symbol": "BTCUSDT", "test_date": test, "val_date": val, "train_dates": list(train_dates),
+    fold = {"symbol": "SYNBTC", "test_date": test, "val_date": val, "train_dates": list(train_dates),
             "model_sha256": sha, "model_path": str(mpath), "sig": sig}
-    (rd / "folds" / f"BTCUSDT_{test}.json").write_text(json.dumps(fold))
+    (rd / "folds" / f"SYNBTC_{test}.json").write_text(json.dumps(fold))
     return rd, sha, sd
 
 
@@ -113,13 +113,13 @@ def test_from_run_cli(tmp_path):
 
     rd, sha, sd = _mini_run(tmp_path)
     assert main(["from-run", str(rd), "--model-latency-us", "2000"]) == 0
-    meta, rec = read_sig_any(rd / "sig_v2" / "BTCUSDT" / "fold_20250605" / "BTCUSDT_20250605.test.sig")
-    assert meta == SigMeta(20250605, "BTCUSDT", 1_000_000, 2000, "BTCUSDT_20250605", sha)
+    meta, rec = read_sig_any(rd / "sig_v2" / "SYNBTC" / "fold_20250605" / "SYNBTC_20250605.test.sig")
+    assert meta == SigMeta(20250605, "SYNBTC", 1_000_000, 2000, "SYNBTC_20250605", sha)
     np.testing.assert_array_equal(rec["ts_us"], FIXTURE_TS)  # unshifted
     man = json.loads((rd / "sig_v2" / "manifest.json").read_text())
     assert [m["role"] for m in man["files"]] == ["val", "test"]
     # a tampered source is refused
-    p = sd / "BTCUSDT_20250605.test.sig"
+    p = sd / "SYNBTC_20250605.test.sig"
     p.write_bytes(p.read_bytes()[:-16])
     with pytest.raises(ValueError, match="hash"):
         from_run(rd)
@@ -139,7 +139,7 @@ def test_from_run_rejects_bad_fold_dates(tmp_path, train, val, test):
 
 def test_from_run_rejects_model_hash_mismatch(tmp_path):
     rd, _, _ = _mini_run(tmp_path)
-    (rd / "models" / "BTCUSDT_20250605.txt").write_text("tree\nversion=v4\nedited\n")
+    (rd / "models" / "SYNBTC_20250605.txt").write_text("tree\nversion=v4\nedited\n")
     with pytest.raises(ValueError, match="model_sha256"):
         from_run(rd)
 
@@ -154,3 +154,23 @@ def test_from_run_on_real_walkforward_run(tmp_path):
     for m in man:
         meta, _ = read_sig_any(m["path"])
         assert meta.model_sha256 == m["model_sha256"] and meta.horizon_us == 1_000_000
+
+
+def test_from_run_needs_the_signal_line_of_a_real_test_day(tmp_path, monkeypatch):
+    from mmml.ml import rundir
+    from mmml.ml.splits import SignalNotLogged, TestLedger
+    rd, sha, _ = _mini_run(tmp_path)
+    for f in [*rd.rglob("*SYNBTC*")][::-1]:  # the same run under a real name
+        f.rename(f.with_name(f.name.replace("SYNBTC", "BTCUSDT")))
+    f = rd / "folds" / "BTCUSDT_20250605.json"
+    f.write_text(f.read_text().replace("SYNBTC", "BTCUSDT"))
+    (rd / "config.json").write_text('{"horizon_us": 1000000, "variant": "primary", "prereg": {"sha256": "p"}}')
+    monkeypatch.setattr(rundir, "DEFAULT_LEDGER", tmp_path / "ledger.jsonl")
+    with pytest.raises(SignalNotLogged, match="BTCUSDT 20250605"):
+        from_run(rd)
+    led = TestLedger(tmp_path / "ledger.jsonl")
+    led.record("e", "BTCUSDT", 20250605, prereg_sha256="p", model_sha256=sha, variant="obi")
+    with pytest.raises(SignalNotLogged):
+        from_run(rd)
+    led.record("e2", "BTCUSDT", 20250605, prereg_sha256="p", model_sha256=sha, variant="primary")
+    assert not (rd / "sig_v2").exists()

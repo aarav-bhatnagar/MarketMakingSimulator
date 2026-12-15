@@ -62,6 +62,26 @@ def test_check_finds_a_trial_added_after_the_prereg(tree):
     assert main([*args, "--check", str(tree / "rec.json")]) == 1
 
 
+def test_extra_roots_and_required_runs(tree):
+    notes = json.loads((tree / "notes.json").read_text())
+    rid = "20261201T000005Z_flat_BTCUSDT_20241201"
+    notes |= {"required": [rid], "purposes": {**notes["purposes"], "flat_*": "no quotes"}}
+    (tree / "notes.json").write_text(json.dumps(notes))
+    with pytest.raises(ValueError, match=f"--extra-root: {rid}"):
+        _collect(tree)
+    roots = []
+    for k in ("w1", "w2"):  # the same run in two checkouts
+        roots.append(tree / k)
+        for name in (rid, "20261201T000006Z_x_SYNTHETIC_20000101"):
+            (roots[-1] / name).mkdir(parents=True)
+            (roots[-1] / name / "summary.json").write_text(json.dumps(
+                {"arm": "flat", "minutes_scored": 59.02, "pnl": {"net": 0.0}, "fills": 0, "checks": {"ok": True}}))
+    rec = collect(tree / "runs", tree / "ledger.jsonl", tree / "notes.json", roots)
+    mine = [t for t in rec["dev_trials"] if t["run_id"] >= "20261201T000005Z" and t["run_id"] != "old"]
+    assert len(mine) == 1 and mine[0]["days"] == [20241201] and mine[0]["failures"] == []
+    assert mine[0]["results"] == {rid: {"arm": "flat", "minutes": 59.0, "net": 0.0, "fills": 0}}
+
+
 def test_the_notes_say_that_d3_and_d4_were_used():
     days = json.loads(NOTES.read_text())["dev_days"]
     assert all("Used for development" in days[d] for d in ("20250201", "20250301"))

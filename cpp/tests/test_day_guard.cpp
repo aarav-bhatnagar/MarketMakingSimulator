@@ -110,6 +110,33 @@ TEST_CASE("day_guard: the shared ledger fixture is read with the same rules as i
     CHECK(err.find("prereg_sha256") != std::string::npos);
 }
 
+TEST_CASE("day_guard: the model must come from the fold's signal run, as in Python") {
+    // python/tests/test_ml_splits.py makes the same checks on the same file.
+    const std::string path = "cpp/tests/fixtures/test_ledger.jsonl";
+    std::string err;
+    app::TestDayPlan ok;
+    ok.strategy = "as_ml";
+    ok.prereg_sha256 = std::string(64, 'f');
+    ok.model_sha256 = std::string(64, '1');
+    ok.signal_day = 20250401;
+    ok.signal_variants = {"slow", "primary"};
+    CHECK(app::check_signal_line(path, ok, "TEST", err));
+    const auto refused = [&](auto change, const char* symbol = "TEST") {
+        app::TestDayPlan p = ok;
+        change(p);
+        err.clear();
+        return !app::check_signal_line(path, p, symbol, err) && err.find("no signal line") != std::string::npos;
+    };
+    CHECK(refused([](app::TestDayPlan& p) { p.signal_day = 20250501; }));
+    CHECK(refused([](app::TestDayPlan& p) { p.model_sha256 = std::string(64, '2'); }));
+    CHECK(refused([](app::TestDayPlan& p) { p.prereg_sha256 = "other"; }));
+    CHECK(refused([](app::TestDayPlan& p) { p.signal_variants = {"slow"}; }));
+    CHECK(refused([](app::TestDayPlan&) {}, "BTCUSDT"));
+    CHECK_FALSE(app::check_signal_line("no_such_ledger.jsonl", ok, "TEST", err));
+    ok.strategy = "as";
+    CHECK(app::check_signal_line("no_such_ledger.jsonl", ok, "TEST", err));
+}
+
 TEST_CASE("day_guard: the grid rules, as in Python") {
     // python/tests/test_prereg.py reads the same cases.
     std::ifstream in("cpp/tests/fixtures/prereg_grids.json");

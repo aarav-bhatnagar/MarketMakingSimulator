@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from mmml.prereg import REQUIRED, check_grids, load_prereg, model_exp_id, model_spec
+from mmml.prereg import REQUIRED, check_grids, load_prereg, model_exp_id, model_spec, same_model
 from prereg_example import CASES, fake_prereg
 
 
@@ -72,6 +72,9 @@ TRIAL = fake_prereg()["dev_trials"][0]
     ("claim/rule", "either", "claim"),
     ("claim/ablations", "none", "claim"),
     ("claim/bootstrap_ci_level", 0.9, "claim"),
+    ("claim/bootstrap_resamples", 1000, "bootstrap_resamples"),
+    ("claim/bootstrap_seed", None, "bootstrap_seed"),
+    ("claim/bootstrap_seed", -1, "bootstrap_seed"),
     ("claim/wilcoxon_max_p", 0.1, "wilcoxon_max_p"),
     ("claim", {"rule": "both"}, "claim"),
     # seeds
@@ -101,6 +104,8 @@ def test_exp_id_depends_on_the_model_configuration_only():
     pre = fake_prereg(ablations={"same": {"selection": "s"}, "seed": {"selection": "t", "model": {"seed": 43}}})
     a = model_exp_id(model_spec(pre))
     assert a == model_exp_id(model_spec(pre, "same")) != model_exp_id(model_spec(pre, "seed"))
+    assert same_model(pre, "primary") == same_model(pre, "same") == ["primary", "same"]
+    assert same_model(pre, "seed") == ["seed"]
     ints = copy.deepcopy(pre)
     ints["model"]["label_scale"] = 10000  # 1e4 spelled differently
     assert model_exp_id(model_spec(ints)) == a

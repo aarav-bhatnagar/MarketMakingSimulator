@@ -546,6 +546,7 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         // Fail before any work; the check that counts is repeated under the ledger lock.
         int n_previous = 0;
         if (!app::check_ledger(ledger_path, ledger_line, n_previous, err)) return refuse(err);
+        if (!app::check_signal_line(ledger_path, plan, sym, err)) return refuse(err);
     }
     std::vector<Event> ev;
     ev.reserve(minutes > 0 ? std::min<std::size_t>(hdr.n_events, static_cast<std::size_t>(minutes) * 3'000'000)

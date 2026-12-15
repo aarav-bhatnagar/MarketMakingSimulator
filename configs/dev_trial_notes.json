@@ -20,14 +20,489 @@
   "ml-first-look*": "AS against AS+ML at matched widths over alpha, on d3 and d4",
   "defensive-ml*": "Signal used only to widen the threatened side (beta), horizons 1 s, 5 s and 30 s, on d3 and d4",
   "bp-check-*": "Check that settings in basis points and in ticks give the same run",
-  "signal-validity_*": "Independent recomputation of obi_1 and the label from raw events"
+  "signal-validity_*": "Independent recomputation of obi_1 and the label from raw events",
+  "as_default_*": "First AS smoke run of M5, 90 minutes including the warm-up, default settings (gamma 0.001, latency 5 ms). Two runs with the same settings; the engine changed in between, hence the different results",
+  "flat_*": "M5 check on the same 90 minutes: no quotes",
+  "as_g0_*": "M5 check on the same 90 minutes: gamma 0",
+  "as_g01_*": "M5 check on the same 90 minutes: gamma 0.01",
+  "as_lat0_*": "M5 check on the same 90 minutes: entry and cancel latency 0",
+  "as_entry0_*": "M5 check on the same 90 minutes: entry latency 0, cancel latency 5 ms",
+  "as_lat50_*": "M5 check on the same 90 minutes: entry and cancel latency 50 ms"
  },
  "not_kept": [
   {
-   "run_id": "20261215T012150Z_as_default_BTCUSDT_20241201",
-   "symbols": ["BTCUSDT"],
-   "days": [20241201],
-   "purpose": "First AS smoke run, 90 minutes, default settings (docs/PROJECT.md section 7). The run directory was not kept"
+   "run_id": "m4-execsmoke",
+   "symbols": [
+    "BTCUSDT"
+   ],
+   "days": [
+    20241201
+   ],
+   "n_runs": 1,
+   "purpose": "M4 smoke run of the execution simulator with a join-the-touch quoter, one hour; repeated with the same settings for the cancel models, the audit fixes and the timings (results/m4perf/*.txt, docs/PROJECT.md sections 6.2 and 10)",
+   "results": {
+    "uniform": {
+     "fills": 2441,
+     "net": -64.17
+    }
+   }
+  },
+  {
+   "run_id": "m11-day-loop-check",
+   "kind": "check",
+   "symbols": [
+    "BTCUSDT"
+   ],
+   "days": [
+    20250301
+   ],
+   "n_runs": 7,
+   "runs": [
+    "20261215T123218Z_dflt_BTCUSDT_20250301",
+    "20261215T123238Z_alt_BTCUSDT_20250301",
+    "20261215T123238Z_front_BTCUSDT_20250301",
+    "20261215T123845Z_dflt_BTCUSDT_20250301",
+    "20261215T123846Z_alt_BTCUSDT_20250301",
+    "20261215T123846Z_front_BTCUSDT_20250301",
+    "20261215T124030Z_sig1_BTCUSDT_20250301"
+   ],
+   "results": {
+    "20261215T123218Z_dflt_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 10.0,
+     "net": -54.6,
+     "fills": 435
+    },
+    "20261215T123238Z_alt_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 10.0,
+     "net": -7.11,
+     "fills": 130
+    },
+    "20261215T123238Z_front_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 10.0,
+     "net": -391.04,
+     "fills": 855
+    },
+    "20261215T123845Z_dflt_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 10.0,
+     "net": -54.6,
+     "fills": 435
+    },
+    "20261215T123846Z_alt_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 10.0,
+     "net": -7.11,
+     "fills": 130
+    },
+    "20261215T123846Z_front_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 10.0,
+     "net": -391.04,
+     "fills": 855
+    },
+    "20261215T124030Z_sig1_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 10.0,
+     "net": -37.05,
+     "fills": 315
+    }
+   },
+   "failures": [],
+   "purpose": "M11 check that moving the day loop into the core left runs unchanged, on a 16-minute slice; temporary directories"
+  },
+  {
+   "run_id": "replay-performance-checks",
+   "kind": "check",
+   "symbols": [
+    "BTCUSDT",
+    "ETHUSDT"
+   ],
+   "days": [
+    20241201,
+    20250101,
+    20250201,
+    20250301
+   ],
+   "n_runs": 52,
+   "runs": [
+    "20261215T175537Z_as_default_BTCUSDT_20250301",
+    "20261215T180000Z_as_default_BTCUSDT_20250301",
+    "20261215T180005Z_as_default_BTCUSDT_20250301",
+    "20261215T180010Z_as_default_BTCUSDT_20250301",
+    "20261215T180015Z_as_default_BTCUSDT_20250301",
+    "20261215T180217Z_as_default_BTCUSDT_20250301",
+    "20261215T180223Z_as_default_BTCUSDT_20250301",
+    "20261215T180226Z_as_default_BTCUSDT_20250301",
+    "20261215T180232Z_as_default_BTCUSDT_20250301",
+    "20261215T180507Z_as_default_BTCUSDT_20250301",
+    "20261215T180510Z_as_default_BTCUSDT_20250301",
+    "20261215T180512Z_as_default_BTCUSDT_20250301",
+    "20261215T180515Z_as_default_BTCUSDT_20250301",
+    "20261215T180517Z_as_default_BTCUSDT_20250301",
+    "20261215T180521Z_as_default_BTCUSDT_20250301",
+    "20261215T180607Z_as_default_BTCUSDT_20250301",
+    "20261215T180640Z_as_default_BTCUSDT_20250301",
+    "20261215T180658Z_as_default_BTCUSDT_20250301",
+    "20261215T175623Z_as_default_BTCUSDT_20250101",
+    "20261215T175624Z_as_default_BTCUSDT_20250201",
+    "20261215T175644Z_as_default_BTCUSDT_20250201",
+    "20261215T175641Z_as_default_BTCUSDT_20250201",
+    "20261215T175638Z_as_default_BTCUSDT_20250201",
+    "20261215T175618Z_as_default_BTCUSDT_20250201",
+    "20261215T175614Z_as_default_BTCUSDT_20250201",
+    "20261215T175611Z_as_default_BTCUSDT_20250201",
+    "20261215T175650Z_as_default_BTCUSDT_20250301",
+    "20261215T175621Z_as_default_BTCUSDT_20241201",
+    "20261215T175647Z_as_default_ETHUSDT_20250101",
+    "20261215T175619Z_as_default_ETHUSDT_20250201",
+    "20261215T175616Z_as_default_ETHUSDT_20250201",
+    "20261215T175612Z_as_default_ETHUSDT_20250201",
+    "20261215T175646Z_as_default_ETHUSDT_20250301",
+    "20261215T175643Z_as_default_ETHUSDT_20250301",
+    "20261215T175639Z_as_default_ETHUSDT_20250301",
+    "20261215T180632Z_as_default_BTCUSDT_20250101",
+    "20261215T180633Z_as_default_BTCUSDT_20250201",
+    "20261215T180624Z_as_default_BTCUSDT_20250201",
+    "20261215T180621Z_as_default_BTCUSDT_20250201",
+    "20261215T180616Z_as_default_BTCUSDT_20250201",
+    "20261215T180624Z_as_default_BTCUSDT_20250201",
+    "20261215T180620Z_as_default_BTCUSDT_20250201",
+    "20261215T180615Z_as_default_BTCUSDT_20250201",
+    "20261215T180630Z_as_default_BTCUSDT_20250301",
+    "20261215T180627Z_as_default_BTCUSDT_20241201",
+    "20261215T180629Z_as_default_ETHUSDT_20250101",
+    "20261215T180625Z_as_default_ETHUSDT_20250201",
+    "20261215T180622Z_as_default_ETHUSDT_20250201",
+    "20261215T180617Z_as_default_ETHUSDT_20250201",
+    "20261215T180626Z_as_default_ETHUSDT_20250301",
+    "20261215T180623Z_as_default_ETHUSDT_20250301",
+    "20261215T180619Z_as_default_ETHUSDT_20250301"
+   ],
+   "results": {
+    "20261215T175537Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180000Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180005Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180010Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180015Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180217Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180223Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180226Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180232Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180507Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180510Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180512Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180515Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180517Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180521Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -311.37,
+     "fills": 2533
+    },
+    "20261215T180607Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 119.0,
+     "net": -816.92,
+     "fills": 6164
+    },
+    "20261215T180640Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 149.0,
+     "net": -1105.46,
+     "fills": 8270
+    },
+    "20261215T180658Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 149.0,
+     "net": -1105.46,
+     "fills": 8270
+    },
+    "20261215T175623Z_as_default_BTCUSDT_20250101": {
+     "arm": "flat",
+     "minutes": 14.0,
+     "net": 0.0,
+     "fills": 0
+    },
+    "20261215T175624Z_as_default_BTCUSDT_20250201": {
+     "arm": "fill_matched",
+     "minutes": 34.0,
+     "net": -45.01,
+     "fills": 269
+    },
+    "20261215T175644Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -68.41,
+     "fills": 416
+    },
+    "20261215T175641Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -68.17,
+     "fills": 415
+    },
+    "20261215T175638Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -68.17,
+     "fills": 414
+    },
+    "20261215T175618Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 54.0,
+     "net": -165.06,
+     "fills": 1316
+    },
+    "20261215T175614Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 54.0,
+     "net": -176.17,
+     "fills": 1463
+    },
+    "20261215T175611Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 54.0,
+     "net": -170.22,
+     "fills": 1379
+    },
+    "20261215T175650Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -170.55,
+     "fills": 1305
+    },
+    "20261215T175621Z_as_default_BTCUSDT_20241201": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -275.3,
+     "fills": 1876
+    },
+    "20261215T175647Z_as_default_ETHUSDT_20250101": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -259.74,
+     "fills": 4468
+    },
+    "20261215T175619Z_as_default_ETHUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -247.11,
+     "fills": 2846
+    },
+    "20261215T175616Z_as_default_ETHUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -257.89,
+     "fills": 2927
+    },
+    "20261215T175612Z_as_default_ETHUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -249.73,
+     "fills": 2783
+    },
+    "20261215T175646Z_as_default_ETHUSDT_20250301": {
+     "arm": "as",
+     "minutes": 29.0,
+     "net": -256.87,
+     "fills": 3151
+    },
+    "20261215T175643Z_as_default_ETHUSDT_20250301": {
+     "arm": "as",
+     "minutes": 29.0,
+     "net": -257.78,
+     "fills": 3274
+    },
+    "20261215T175639Z_as_default_ETHUSDT_20250301": {
+     "arm": "as",
+     "minutes": 29.0,
+     "net": -256.39,
+     "fills": 3266
+    },
+    "20261215T180632Z_as_default_BTCUSDT_20250101": {
+     "arm": "flat",
+     "minutes": 14.0,
+     "net": 0.0,
+     "fills": 0
+    },
+    "20261215T180633Z_as_default_BTCUSDT_20250201": {
+     "arm": "fill_matched",
+     "minutes": 34.0,
+     "net": -45.01,
+     "fills": 269
+    },
+    "20261215T180624Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 54.0,
+     "net": -165.06,
+     "fills": 1316
+    },
+    "20261215T180621Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -68.17,
+     "fills": 415
+    },
+    "20261215T180616Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -68.17,
+     "fills": 414
+    },
+    "20261215T180620Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 54.0,
+     "net": -176.17,
+     "fills": 1463
+    },
+    "20261215T180615Z_as_default_BTCUSDT_20250201": {
+     "arm": "as",
+     "minutes": 54.0,
+     "net": -170.22,
+     "fills": 1379
+    },
+    "20261215T180630Z_as_default_BTCUSDT_20250301": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -170.55,
+     "fills": 1305
+    },
+    "20261215T180627Z_as_default_BTCUSDT_20241201": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -275.3,
+     "fills": 1876
+    },
+    "20261215T180629Z_as_default_ETHUSDT_20250101": {
+     "arm": "as",
+     "minutes": 59.0,
+     "net": -259.74,
+     "fills": 4468
+    },
+    "20261215T180625Z_as_default_ETHUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -247.11,
+     "fills": 2846
+    },
+    "20261215T180622Z_as_default_ETHUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -257.89,
+     "fills": 2927
+    },
+    "20261215T180617Z_as_default_ETHUSDT_20250201": {
+     "arm": "as",
+     "minutes": 39.0,
+     "net": -249.73,
+     "fills": 2783
+    },
+    "20261215T180626Z_as_default_ETHUSDT_20250301": {
+     "arm": "as",
+     "minutes": 29.0,
+     "net": -256.87,
+     "fills": 3151
+    },
+    "20261215T180623Z_as_default_ETHUSDT_20250301": {
+     "arm": "as",
+     "minutes": 29.0,
+     "net": -257.78,
+     "fills": 3274
+    },
+    "20261215T180619Z_as_default_ETHUSDT_20250301": {
+     "arm": "as",
+     "minutes": 29.0,
+     "net": -256.39,
+     "fills": 3266
+    }
+   },
+   "failures": [],
+   "purpose": "Timing of the replay path and check that each optimisation leaves the results unchanged, on parts of dev days; temporary directories, state of 2026-12-15 18:20 while that work was still going on"
   }
+ ],
+ "required": [
+  "20261215T011813Z_as_default_BTCUSDT_20241201",
+  "20261215T012150Z_as_default_BTCUSDT_20241201",
+  "20261215T012242Z_as_lat0_BTCUSDT_20241201",
+  "20261215T012242Z_flat_BTCUSDT_20241201",
+  "20261215T012243Z_as_g01_BTCUSDT_20241201",
+  "20261215T012243Z_as_g0_BTCUSDT_20241201",
+  "20261215T012328Z_as_lat50_BTCUSDT_20241201",
+  "20261215T012329Z_as_entry0_BTCUSDT_20241201",
+  "20261215T175837Z_signal-validity_BTCUSDT_20250301",
+  "20261215T181025Z_signal-validity_BTCUSDT_20250301"
  ]
 }

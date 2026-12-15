@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mmml.ml.splits import (DEV_DATES, LEDGER_KEYS, DevLedger, NotTestedYet, PreregChanged, TestDayReused, TestLedger,
+from mmml.ml.splits import (DEV_DATES, LEDGER_KEYS, DevLedger, NotTestedYet, PreregChanged, SignalNotLogged, TestDayReused, TestLedger,
                             dev_days, walk_forward_folds)
 
 LEDGER_FIXTURE = Path(__file__).resolve().parents[2] / "cpp" / "tests" / "fixtures" / "test_ledger.jsonl"
@@ -113,13 +113,22 @@ def test_ledger_fixture_shared_with_mmsim(tmp_path):
     p = tmp_path / "l.jsonl"
     p.write_bytes(LEDGER_FIXTURE.read_bytes())
     rec = TestLedger(p).record("FAKE_exp2", "TEST", 20250401, git_commit="a" * 40, prereg_sha256=f, run_id="r",
-                               model_sha256="1" * 64)
+                               model_sha256="1" * 64, variant="primary")
     assert set(rec) == set(signal) and set(LEDGER_KEYS) <= set(sim0)
     assert len(TestLedger(p).entries()) == 4 and b"\r" not in p.read_bytes()
 
     p.write_text('{"symbol": "TEST", "date": 20250401}\n')  # the line format before the shared schema
     with pytest.raises(ValueError, match="lacks exp_id"):
         TestLedger(p).entries()
+
+
+def test_the_model_must_come_from_the_folds_signal_run():
+    # cpp/tests/test_day_guard.cpp makes the same checks on this file.
+    led, ok = TestLedger(LEDGER_FIXTURE), ("TEST", 20250401, "1" * 64, "f" * 64, ["slow", "primary"])
+    assert led.require_signal(*ok)["run_id"] == "FAKE_signal_run"
+    for i, v in enumerate(("BTCUSDT", 20250501, "2" * 64, "other", ["slow"])):
+        with pytest.raises(SignalNotLogged, match="no signal line"):
+            led.require_signal(*ok[:i], v, *ok[i + 1:])
 
 
 def test_validation_only_after_the_test_runs(tmp_path):

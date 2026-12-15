@@ -80,6 +80,10 @@ class NotTestedYet(RuntimeError):
     """A day cannot be tuned on before its test runs have finished."""
 
 
+class SignalNotLogged(RuntimeError):
+    """A model is used on a test day for which no registered signal run trained it."""
+
+
 class PreregChanged(RuntimeError):
     """The ledger holds lines written under another pre-registration file."""
 
@@ -139,9 +143,26 @@ class TestLedger:
                 if (e["stage"], e["symbol"], int(e["day"]), e.get("arm")) == ("result", symbol, int(day), "as")
                 and e.get("checks_ok") is True}
 
-    def primary_arms_tested(self, symbol: str, day: int) -> bool:
-        """Before this holds, no prediction metric of a test day may be shown (SPEC 7.1)."""
-        return {("primary", "as"), ("primary", "as_ml")} <= self.tested(symbol, day)
+    def arms_tested(self, symbol: str, day: int, variant: str = "primary") -> bool:
+        """Have both primary arms and the AS+ML arm of ``variant`` finished? Before that, no
+        prediction metric of the variant's model on this day may be shown (SPEC 7.1)."""
+        return {("primary", "as"), ("primary", "as_ml"), (variant, "as_ml")} <= self.tested(symbol, day)
+
+    def require_signal(self, symbol: str, test_day: int, model_sha256: str, prereg_sha256: str | None,
+                       variants: list[str]) -> dict:
+        """The ``signal`` line of the fold that tests ``test_day`` with this model, or
+        ``SignalNotLogged``. Call it before any AS+ML run or score on real data.
+
+        ``test_day`` is the fold's test day, also when the model is tuned on the day before it.
+        ``variants``: ``mmml.prereg.same_model``. Same rule as check_signal_line in mmsim: a
+        later fold's model may have been stopped early on ``test_day``, and its line names
+        another day."""
+        for e in self.entries():
+            if (e["stage"], e["symbol"], int(e["day"]), e.get("model_sha256"), e["prereg_sha256"]) == \
+                    ("signal", symbol, int(test_day), model_sha256, prereg_sha256) and e.get("variant") in variants:
+                return e
+        raise SignalNotLogged(f"{self.path} has no signal line of {symbol} {test_day} for model {model_sha256} "
+                              f"and variant {' or '.join(variants)}")
 
     def check(self, exp_id: str, symbol: str, day: int, stage: str = "signal", rerun_reason: str | None = None,
               prereg_sha256: str | None = None, strategy: str = "as", ablation: str = "primary"):

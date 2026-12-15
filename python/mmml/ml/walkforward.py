@@ -8,8 +8,8 @@
    tuning in mmsim) and, after a line is appended to ``results/test_ledger.jsonl``, reads
    the test day d_i once to write its ``.sig``. No refit.
 3. Metrics are computed from the stored ``.sig`` files (``score_run``). For a test day they are
-   withheld until the ledger holds finished test runs of both primary arms (AS and AS+ML) on
-   that day, so no IC can influence a selection. ``--score RUN_DIR`` adds them afterwards.
+   withheld until the ledger holds finished test runs of both primary arms (AS and AS+ML), and
+   for an ablation of its own AS+ML arm, on that day, so no IC can influence a selection. ``--score RUN_DIR`` adds them afterwards.
 
 There are three kinds of run, which cannot be mixed:
 
@@ -51,7 +51,7 @@ from .featio import FeatureDay, discover_dates, feature_path, load_day
 from .labels import day_labels, horizon_name, parse_horizon, tradable_return
 from .metrics import signal_metrics
 from .predict import predict_day
-from .sigio import read_sig_any
+from .sigio import read_sig_any, require_signal
 from .rundir import (DEFAULT_DEV_LEDGER, DEFAULT_LEDGER, DEFAULT_PREREG, DEFAULT_RUNS_DIR, REPO_ROOT, file_hash, git_info,
                      make_run_dir, matches_hash, prereg_info, write_json)
 from .splits import DevLedger, TestLedger, dev_days, is_dev_day, is_synthetic_symbol, walk_forward_folds
@@ -249,7 +249,8 @@ def run_walkforward(symbols: list[str], horizon: str, cfg: TrainConfig, exp_id: 
                 # ---- frozen: log the test-day use, then touch the test day once
                 ledger.record(exp_id, s, fold.test_date, stage="signal", git_commit=git["commit"],
                               prereg_sha256=prereg_sha, run_id=run_id,
-                              rerun_reason=rerun_reason, model_sha256=fp)
+                              rerun_reason=rerun_reason, model_sha256=fp,
+                              variant=variant if prereg else None)
                 tday = cache.day(s, fold.test_date)
                 trows, tts, tpred = predict_day(tday, model)
                 tsp = sig_dir / f"{s}_{fold.test_date}.test.sig"
@@ -271,7 +272,8 @@ def run_walkforward(symbols: list[str], horizon: str, cfg: TrainConfig, exp_id: 
 def score_run(run_dir: Path, log=print) -> dict:
     """Compute the metrics of a finished run from its stored ``.sig`` files and write them to
     ``folds/*.json`` and ``metrics.json``. A test day of a real symbol is left out, both as test
-    and as validation day, until the official ledger shows that both primary arms ran on it."""
+    and as validation day, until the official ledger shows that both primary arms and the run's
+    own variant ran on it. Models of test days must have their ``signal`` line."""
     run_dir = Path(run_dir)
     cfg = json.loads((run_dir / "config.json").read_text())
     train, horizon_us, features = cfg["train"], cfg["horizon_us"], Path(cfg["feature_dir"])
@@ -280,7 +282,7 @@ def score_run(run_dir: Path, log=print) -> dict:
     days: dict[tuple[str, int], tuple[FeatureDay, object]] = {}
 
     def allowed(s: str, d: int) -> bool:
-        return is_dev_day(s, d) or is_synthetic_symbol(s) or ledger.primary_arms_tested(s, d)
+        return is_dev_day(s, d) or is_synthetic_symbol(s) or ledger.arms_tested(s, d, cfg["variant"])
 
     def labelled(s: str, d: int, role: str, rec: dict) -> tuple:
         sig = run_dir / "sig" / s / f"fold_{rec['test_date']}" / f"{s}_{d}.{role}.sig"
@@ -305,6 +307,7 @@ def score_run(run_dir: Path, log=print) -> dict:
     for f in sorted((run_dir / "folds").glob("*.json")):
         rec = json.loads(f.read_text())
         s = rec["symbol"]
+        require_signal(cfg, rec)
         for role, d in (("val", rec["val_date"]), ("test", rec["test_date"])):
             rec[f"{role}_metrics"] = None
             if not allowed(s, d):
@@ -324,7 +327,7 @@ def score_run(run_dir: Path, log=print) -> dict:
                     f"  {s} test {d}: IC undefined (constant)")
         if rec["test_metrics"] is None:
             withheld[s].append(rec["test_date"])
-            log(f"  {s} test {rec['test_date']}: metrics withheld until AS and AS+ML have been tested on it")
+            log(f"  {s} test {rec['test_date']}: metrics withheld until the strategy runs of this day are logged")
         write_json(f, rec)
 
     def whole(parts: list[tuple]) -> dict | None:

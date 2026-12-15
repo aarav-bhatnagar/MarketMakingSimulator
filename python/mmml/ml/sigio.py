@@ -141,6 +141,18 @@ def _model_sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_text(encoding="utf-8").encode()).hexdigest()
 
 
+def require_signal(cfg: dict, fold: dict) -> None:
+    """Refuse a fold of a walk-forward run that evaluates a real test day without its ``signal``
+    line in the official ledger. ``cfg`` is the run's config.json, ``fold`` one folds/*.json."""
+    from .rundir import DEFAULT_LEDGER
+    from .splits import TestLedger, is_dev_day, is_synthetic_symbol
+
+    s, d = fold["symbol"], fold["test_date"]
+    if not (is_dev_day(s, d) or is_synthetic_symbol(s)):
+        TestLedger(DEFAULT_LEDGER).require_signal(s, d, fold["model_sha256"], (cfg.get("prereg") or {}).get("sha256"),
+                                                  [cfg.get("variant")])
+
+
 def from_run(run_dir: Path, out_dir: Path | None = None,
              model_latency_us: int = DEFAULT_MODEL_LATENCY_US) -> list[dict]:
     """Re-wrap a walk-forward run's v1 ``.sig`` files (val + test per fold) as v2 with model
@@ -149,7 +161,8 @@ def from_run(run_dir: Path, out_dir: Path | None = None,
 
     run_dir = Path(run_dir)
     out_dir = Path(out_dir) if out_dir else run_dir / "sig_v2"
-    horizon_us = int(json.loads((run_dir / "config.json").read_text())["horizon_us"])
+    cfg = json.loads((run_dir / "config.json").read_text())
+    horizon_us = int(cfg["horizon_us"])
     folds = sorted((run_dir / "folds").glob("*.json"))
     if not folds:
         raise FileNotFoundError(f"no folds/*.json in {run_dir}")
@@ -161,6 +174,7 @@ def from_run(run_dir: Path, out_dir: Path | None = None,
         if not train_dates or not (max(train_dates) < val < test):
             raise ValueError(f"{fp.name}: fold dates violate max(train) < val < test "
                              f"(train max {max(train_dates) if train_dates else None}, val {val}, test {test})")
+        require_signal(cfg, rec)
         mpath = Path(rec["model_path"])
         if not mpath.is_absolute() or not mpath.exists():
             mpath = run_dir / "models" / mpath.name

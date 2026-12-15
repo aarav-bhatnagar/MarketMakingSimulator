@@ -145,9 +145,11 @@ def test_synthetic_runs_stay_out_of_the_real_ledgers(feat, tmp_path, monkeypatch
 @pytest.fixture()
 def study(tmp_path, monkeypatch):
     """A stand-in for the real study: generated files named as BTCUSDT, with its own "official" ledgers."""
+    from mmml.ml import rundir
     from mmml.ml import walkforward as wf
     monkeypatch.setattr(wf, "DEFAULT_DEV_LEDGER", tmp_path / "dev_ledger.jsonl")
     monkeypatch.setattr(wf, "DEFAULT_LEDGER", tmp_path / "test_ledger.jsonl")
+    monkeypatch.setattr(rundir, "DEFAULT_LEDGER", wf.DEFAULT_LEDGER)  # read by sigio.require_signal
     monkeypatch.setattr(wf, "_check_checkout", lambda git: None)
     for d in (*DEV_DATES, *TEST_DAYS):
         write_day(tmp_path / "days", *make_day("BTCUSDT", d, n_rows=1500))
@@ -235,6 +237,53 @@ def test_test_day_metrics_wait_for_both_primary_arms(study):
         main(["--score", str(rd)])
     with pytest.raises(TestDayReused):
         study()
+
+
+def _result(study, day, strategy, ablation="primary"):
+    line = json.loads(study.test.read_text().splitlines()[0])
+    with open(study.test, "a") as f:
+        f.write(json.dumps({**line, "stage": "result", "day": day, "strategy": strategy, "ablation": ablation,
+                            "arm": "as", "checks_ok": True, "exp_id": "sim-x"}) + "\n")
+
+
+def test_an_ablations_metrics_wait_for_its_own_run(study):
+    rd = study(variant="h5s", horizon="5s")
+    assert {json.loads(x)["variant"] for x in study.test.read_text().splitlines()} == {"h5s"}
+    for strategy, ablation, n in (("as", "primary", 0), ("as_ml", "primary", 0), ("as", "h5s", 0), ("as_ml", "h5s", 1)):
+        _result(study, TEST_DAYS[0], strategy, ablation)
+        main(["--score", str(rd)])
+        assert len(json.loads((rd / "metrics.json").read_text())["per_fold"]["BTCUSDT"]) == n
+
+
+def test_scoring_needs_the_signal_line_of_the_fold(study):
+    from mmml.ml.splits import SignalNotLogged
+    rd = study()
+    text = study.test.read_text()
+    for a, b in (('"variant": "primary"', '"variant": "h5s"'), (f'"day": {TEST_DAYS[0]}', '"day": 20250601')):
+        study.test.write_text(text.replace(a, b))
+        with pytest.raises(SignalNotLogged, match=str(TEST_DAYS[0])):
+            main(["--score", str(rd)])
+
+
+def test_the_test_ledger_alone_does_not_make_the_tree_dirty(tmp_path):
+    import subprocess
+
+    from mmml.ml.rundir import git_info
+
+    def git(*a):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)
+
+    (tmp_path / "results").mkdir()
+    ledger, other = tmp_path / "results/test_ledger.jsonl", tmp_path / "results/test_ledger.jsonl.bak"
+    git("init", "-q")
+    ledger.write_text("1")
+    git("add", "-A")
+    git("commit", "-qm", "x")
+    ledger.write_text("2")
+    assert git_info(tmp_path)["dirty"] is False
+    other.write_text("2")
+    assert git_info(tmp_path)["dirty"] is True
 
 
 def test_val_loss_of_a_test_day_is_not_written(study):
