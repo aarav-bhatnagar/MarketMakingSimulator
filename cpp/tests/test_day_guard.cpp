@@ -1,7 +1,10 @@
-// Test-day guard and ledger used by mmsim (cpp/apps/day_guard.hpp).
+// Test-day guard and ledger used by mmsim (cpp/apps/day_guard.hpp). The pre-registration and
+// selection checks are tested through the program in test_mmsim_main.cpp.
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <doctest/doctest.h>
 
@@ -21,15 +24,18 @@ struct TmpDir {
         std::error_code ec;
         fs::remove_all(p, ec);
     }
-    std::string put(const char* name, const std::string& text) const {
-        std::ofstream(p / name, std::ios::binary) << text;
-        return (p / name).string();
-    }
 };
-json good() {
-    return json{{"frozen", true}, {"test_days", {{"TEST", {20250601}}}}, {"primary_config", json::object()},
-                {"grids", json::object()}, {"model_latency_us", 1000}, {"order_notional", 1000}, {"q_max_units", 5},
-                {"k_method", "x"}, {"primary_metric", "x"}};
+
+json line(const char* exp, int sim_index = 0) {
+    return json{{"exp_id", exp},         {"stage", "simulate"},     {"symbol", "TEST"},      {"day", 20250401},
+                {"git_commit", "a"},     {"prereg_sha256", "p"},    {"run_id", "r"},         {"rerun_reason", nullptr},
+                {"timestamp_utc", "t"},  {"n_previous", 0},         {"sim_index", sim_index}};
+}
+int count_lines(const std::string& path) {
+    std::ifstream in(path);
+    int n = 0;
+    for (std::string s; std::getline(in, s); ++n) CHECK(json::parse(s).is_object());
+    return n;
 }
 }  // namespace
 
@@ -54,36 +60,86 @@ TEST_CASE("day_guard: dev days, the generated market and guarded days") {
     }
 }
 
-TEST_CASE("day_guard: prereg validation") {
-    const TmpDir t;
-    app::Prereg pr;
+TEST_CASE("day_guard: events must lie on the header date") {
+    constexpr std::int64_t kDay = 86'400'000'000, kMidnight = 1'733'011'200'000'000;  // 2024-12-01
     std::string err;
-    CHECK_FALSE(app::load_prereg((t.p / "absent.json").string(), "TEST", 20250601, pr, err));
-    CHECK_FALSE(app::load_prereg(t.put("bad.json", "{"), "TEST", 20250601, pr, err));
-    json j = good();
-    j["frozen"] = false;
-    CHECK_FALSE(app::load_prereg(t.put("open.json", j.dump()), "TEST", 20250601, pr, err));
-    j = good();
-    j.erase("grids");
-    CHECK_FALSE(app::load_prereg(t.put("missing.json", j.dump()), "TEST", 20250601, pr, err));
-    const std::string ok = t.put("ok.json", good().dump());
-    CHECK_FALSE(app::load_prereg(ok, "TEST", 20250701, pr, err));
-    CHECK_FALSE(app::load_prereg(ok, "OTHER", 20250601, pr, err));
-    CHECK(pr.sha256.empty());
-    REQUIRE(app::load_prereg(ok, "TEST", 20250601, pr, err));
-    CHECK(pr.sha256 == app::sha256_file(ok));
-    CHECK(pr.sha256.size() == 64);
+    const auto ok = [&](std::int64_t ts, std::uint32_t date) {
+        mmsim::Event e{};
+        e.local_ts_us = ts;
+        return app::check_event_dates({&e, 1}, date, err);
+    };
+    CHECK(ok(kMidnight, 20241201));
+    CHECK(ok(kMidnight + kDay - 1, 20241201));
+    // Edge events: a few seconds either side of the day.
+    CHECK(ok(kMidnight - app::kDateEdgeUs, 20241201));
+    CHECK(ok(kMidnight + kDay + app::kDateEdgeUs - 1, 20241201));
+    CHECK_FALSE(ok(kMidnight - app::kDateEdgeUs - 1, 20241201));
+    CHECK_FALSE(ok(kMidnight + kDay + app::kDateEdgeUs, 20241201));
+    CHECK_FALSE(ok(kMidnight, 20241202));
+    CHECK_FALSE(ok(kMidnight, 20250101));
+    for (const std::uint32_t d : {0u, 20241301u, 20250229u}) CHECK_FALSE(ok(kMidnight, d));
+    CHECK(ok(946'684'800'000'000, 20000101));
 }
 
-TEST_CASE("day_guard: ledger appends one line per call and needs its directory") {
+TEST_CASE("day_guard: the shared ledger fixture is read with the same rules as in Python") {
+    // python/tests/test_ml_splits.py makes the same checks on the same file.
+    const std::string path = "cpp/tests/fixtures/test_ledger.jsonl";
+    std::string err;
+    int n = -1;
+    json l = line("sim-0123456789abcdef");
+    l["prereg_sha256"] = std::string(64, 'f');
+    CHECK_FALSE(app::check_ledger(path, l, n, err));
+    CHECK(n == 1);  // two lines of one fill_matched search are one use
+    l["rerun_reason"] = " ";
+    CHECK_FALSE(app::check_ledger(path, l, n, err));
+    l["rerun_reason"] = "why";
+    CHECK(app::check_ledger(path, l, n, err));
+    l["rerun_reason"] = nullptr;
+    l["day"] = 20250501;
+    CHECK(app::check_ledger(path, l, n, err));
+    CHECK(n == 0);
+    l["exp_id"] = "FAKE_exp";  // the signal stage line
+    l["day"] = 20250401;
+    CHECK(app::check_ledger(path, l, n, err));
+    l["stage"] = "signal";
+    CHECK_FALSE(app::check_ledger(path, l, n, err));
+    CHECK(n == 1);
+    l["prereg_sha256"] = "other";
+    l["rerun_reason"] = "why";
+    CHECK_FALSE(app::check_ledger(path, l, n, err));
+    CHECK(err.find("prereg_sha256") != std::string::npos);
+}
+
+TEST_CASE("day_guard: ledger append, lock and directory") {
     const TmpDir t;
     std::string err;
     const std::string path = (t.p / "ledger.jsonl").string();
-    for (int i = 0; i < 3; ++i) REQUIRE(app::append_ledger(path, json{{"i", i}}, err));
-    std::ifstream in(path);
-    std::string line;
-    int n = 0;
-    while (std::getline(in, line)) CHECK(json::parse(line)["i"] == n++);
-    CHECK(n == 3);
-    CHECK_FALSE(app::append_ledger((t.p / "no" / "ledger.jsonl").string(), json::object(), err));
+    json a = line("a");
+    REQUIRE(app::record_ledger(path, a, err));
+    CHECK_FALSE(app::record_ledger(path, a, err));  // a repeat
+    json more = line("a", 1);
+    CHECK(app::record_ledger(path, more, err));     // a later step of the same experiment
+    CHECK(count_lines(path) == 2);
+    json none = line("a");
+    CHECK_FALSE(app::record_ledger((t.p / "no" / "ledger.jsonl").string(), none, err));
+
+    // Threads that all try to log the same experiment: exactly one succeeds.
+    int won[8] = {};
+    std::vector<std::thread> th;
+    for (int& w : won)
+        th.emplace_back([&path, &w] {
+            std::string e;
+            json b = line("b");
+            w = app::record_ledger(path, b, e) ? 1 : 0;
+        });
+    for (std::thread& x : th) x.join();
+    int total = 0;
+    for (const int w : won) total += w;
+    CHECK(total == 1);
+    CHECK(count_lines(path) == 3);
+    CHECK_FALSE(fs::exists(path + ".lock"));
+
+    const app::LedgerLock held(path);
+    REQUIRE(held.held());
+    CHECK_FALSE(app::LedgerLock(path, 60).held());
 }

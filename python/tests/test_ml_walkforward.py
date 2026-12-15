@@ -116,3 +116,11 @@ def test_shuffle_control_pooled_ridge_and_cli(feat, tmp_path):
     assert main(["--symbols", "ETHUSDT", "--model", "ridge", "--exp-id", "cli", "--feature-dir", str(feat),
                  "--runs-dir", str(tmp_path / "runs"), "--ledger", str(tmp_path / "test_ledger.jsonl"),
                  "--prereg", str(tmp_path / "none.json")]) == 0
+
+
+def test_the_real_ledger_needs_a_prereg(feat, tmp_path):
+    from mmml.ml.rundir import DEFAULT_LEDGER
+    with pytest.raises(SystemExit, match="pre-registration"):
+        run_walkforward(["BTCUSDT"], "1s", TrainConfig(), "x", feat, tmp_path / "runs", DEFAULT_LEDGER,
+                        prereg_path=tmp_path / "none.json", log=lambda *_: None)
+    assert not (tmp_path / "runs").exists()

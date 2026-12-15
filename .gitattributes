@@ -3,3 +3,8 @@
 *.cmd text eol=crlf
 *.sig binary
 *.evt binary
+# Hashed or appended byte for byte (SPEC 7.1): no line-ending conversion.
+configs/prereg.json -text
+configs/selections/** -text
+results/test_ledger.jsonl -text
+cpp/tests/fixtures/*.jsonl -text

@@ -77,6 +77,11 @@ int mm_load_slice(const std::uint8_t* p, std::size_t n) {
         return fail(err);
     }
     if (g_ev.empty()) return fail("slice has no events");
+    // Only the generated market: no recorded day may be simulated or shown here (SPEC §7.1).
+    if (std::string_view(g_hdr.symbol, strnlen(g_hdr.symbol, sizeof g_hdr.symbol)) != "SYNTHETIC") {
+        g_ev.clear();
+        return fail("only the SYNTHETIC market can be loaded");
+    }
     find_reconnect_gaps(g_ev, g_gaps);
     return 0;
 }

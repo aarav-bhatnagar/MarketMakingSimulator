@@ -1,8 +1,11 @@
 import json
+from pathlib import Path
 
 import pytest
 
-from mmml.ml.splits import TestDayReused, TestLedger, walk_forward_folds
+from mmml.ml.splits import LEDGER_KEYS, PreregChanged, TestDayReused, TestLedger, walk_forward_folds
+
+LEDGER_FIXTURE = Path(__file__).resolve().parents[2] / "cpp" / "tests" / "fixtures" / "test_ledger.jsonl"
 
 DAYS = [20241201, 20250101, 20250201, 20250301, 20250401, 20250501, 20250601, 20250701, 20250801, 20250901,
         20251001, 20251101]
@@ -42,17 +45,18 @@ def test_dev_days_are_never_test_days():
 def test_ledger_raises_on_second_evaluation_unless_rerun_reason(tmp_path):
     p = tmp_path / "test_ledger.jsonl"
     led = TestLedger(p)
-    led.record("expA", "BTCUSDT", 20250501, git_commit="abc", prereg_sha256="ff", run_id="r1")
+    ff = {"prereg_sha256": "ff"}
+    led.record("expA", "BTCUSDT", 20250501, git_commit="abc", run_id="r1", **ff)
     with pytest.raises(TestDayReused):
-        led.record("expA", "BTCUSDT", 20250501)
+        led.record("expA", "BTCUSDT", 20250501, **ff)
     with pytest.raises(TestDayReused):  # a fresh ledger object reads the same file
-        TestLedger(p).record("expA", "BTCUSDT", 20250501)
+        TestLedger(p).record("expA", "BTCUSDT", 20250501, **ff)
     with pytest.raises(TestDayReused):  # a blank reason is not a reason
-        led.record("expA", "BTCUSDT", 20250501, rerun_reason="  ")
-    led.record("expA", "ETHUSDT", 20250501)  # other symbol
-    led.record("expB", "BTCUSDT", 20250501)  # other experiment
-    led.record("expA", "BTCUSDT", 20250501, stage="simulate")  # other stage
-    r = led.record("expA", "BTCUSDT", 20250501, rerun_reason="fixed fill bug #12")
+        led.record("expA", "BTCUSDT", 20250501, rerun_reason="  ", **ff)
+    led.record("expA", "ETHUSDT", 20250501, **ff)  # other symbol
+    led.record("expB", "BTCUSDT", 20250501, **ff)  # other experiment
+    led.record("expA", "BTCUSDT", 20250501, stage="simulate", **ff)  # other stage
+    r = led.record("expA", "BTCUSDT", 20250501, rerun_reason="fixed fill bug #12", **ff)
     assert r["n_previous"] == 1
     lines = [json.loads(x) for x in p.read_text().splitlines()]
     assert len(lines) == 5  # failed attempts are not logged; the explicit rerun is
@@ -62,3 +66,43 @@ def test_ledger_raises_on_second_evaluation_unless_rerun_reason(tmp_path):
     assert not p.with_name(p.name + ".lock").exists()
     with pytest.raises(ValueError):
         led.record("../x", "BTCUSDT", 20250501)
+
+
+def test_ledger_refuses_another_prereg(tmp_path):
+    led = TestLedger(tmp_path / "l.jsonl")
+    led.record("expA", "BTCUSDT", 20250501, prereg_sha256="ff")
+    for other in ("ee", None):
+        with pytest.raises(PreregChanged, match="prereg_sha256"):
+            led.record("expB", "BTCUSDT", 20250601, prereg_sha256=other, rerun_reason="no excuse")
+    assert len(led.entries()) == 1
+
+
+def test_ledger_fixture_shared_with_mmsim(tmp_path):
+    # cpp/tests/test_day_guard.cpp makes the same checks on this file, and test_mmsim_main.cpp
+    # compares the keys that mmsim writes with its "simulate" line.
+    led = TestLedger(LEDGER_FIXTURE)
+    signal, sim0, sim1 = led.entries()
+    assert (signal["stage"], sim0["stage"], sim1["sim_index"]) == ("signal", "simulate", 1)
+    f = "f" * 64
+    assert len(led.uses("sim-0123456789abcdef", "TEST", 20250401, "simulate")) == 1  # one search, one use
+    with pytest.raises(TestDayReused):
+        led.check("sim-0123456789abcdef", "TEST", 20250401, "simulate", " ", f)
+    led.check("sim-0123456789abcdef", "TEST", 20250401, "simulate", "why", f)
+    led.check("sim-0123456789abcdef", "TEST", 20250501, "simulate", None, f)
+    led.check("FAKE_exp", "TEST", 20250401, "simulate", None, f)
+    with pytest.raises(TestDayReused):
+        led.check("FAKE_exp", "TEST", 20250401, "signal", None, f)
+    with pytest.raises(PreregChanged):
+        led.check("FAKE_exp", "TEST", 20250401, "signal", "why", "other")
+
+    # The Python writer produces the fixture's keys, also after mmsim lines.
+    p = tmp_path / "l.jsonl"
+    p.write_bytes(LEDGER_FIXTURE.read_bytes())
+    rec = TestLedger(p).record("FAKE_exp2", "TEST", 20250401, git_commit="a" * 40, prereg_sha256=f, run_id="r",
+                               model_sha256="1" * 64)
+    assert set(rec) == set(signal) and set(LEDGER_KEYS) <= set(sim0)
+    assert len(TestLedger(p).entries()) == 4 and b"\r" not in p.read_bytes()
+
+    p.write_text('{"symbol": "TEST", "date": 20250401}\n')  # the line format before the shared schema
+    with pytest.raises(ValueError, match="lacks exp_id"):
+        TestLedger(p).entries()

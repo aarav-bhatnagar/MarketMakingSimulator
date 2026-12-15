@@ -39,6 +39,9 @@ struct DayConfig {
     Ts warmup_us = 30 * kMinuteUs, step_us = 100'000, pnl_us = kMinuteUs, adverse_us = 1'000'000;
     ExecConfig exec;  // tick, lot, day are taken from the .evt header
     AsConfig as;
+    // Tests only (no app sets it): added to the final equity, in quote currency, to prove
+    // that the decomposition check can fail.
+    double test_equity_fault = 0.0;
 };
 
 struct FillRow {

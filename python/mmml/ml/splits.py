@@ -54,18 +54,28 @@ class TestDayReused(RuntimeError):
     __test__ = False
 
 
+class PreregChanged(RuntimeError):
+    """The ledger holds lines written under another pre-registration file."""
+
+
+# Keys of every ledger line, whatever its stage (SPEC 7.1; kLedgerKeys in cpp/apps/day_guard.hpp).
+LEDGER_KEYS = ("exp_id", "stage", "symbol", "day", "git_commit", "prereg_sha256", "run_id", "rerun_reason",
+               "timestamp_utc", "n_previous")
+
+
 _SAFE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
 
 class TestLedger:
     """Append-only ``results/test_ledger.jsonl`` (SPEC 7.1, A1-B4).
 
-    One JSON line per test-day evaluation: exp_id, stage, symbol, day, git hash, prereg
-    hash, UTC timestamp, run_id, model hash and rerun_reason. ``record`` raises
-    ``TestDayReused`` if (exp_id, stage, symbol, day) is already in the ledger, unless an
-    explicit ``rerun_reason`` is given (the repeat is then logged with that reason).
-    ``stage`` separates the signal stage (this package: predictions + IC on the test day)
-    from the later mmsim simulation stage, which must log its own line.
+    The file, line schema (``LEDGER_KEYS`` plus extras per stage), repeat rule and lock file
+    are shared with ``mmsim`` (cpp/apps/day_guard.hpp). ``record`` raises ``TestDayReused`` if
+    (exp_id, stage, symbol, day) is already in the ledger, unless an explicit ``rerun_reason``
+    is given (the repeat is then logged with that reason), and ``PreregChanged`` if an earlier
+    line has another ``prereg_sha256``. ``stage`` is ``signal`` for this package (predictions
+    and IC on the test day) and ``simulate`` for mmsim. Lines with ``sim_index`` > 0 are later
+    steps of one fill_matched search, so they are not uses of their own.
 
     Check-and-append runs under an exclusive lock file so two processes cannot both pass
     the check. Lines are never rewritten or deleted.
@@ -81,13 +91,23 @@ class TestLedger:
         if not self.path.exists():
             return []
         with open(self.path, encoding="utf-8") as f:
-            return [json.loads(line) for line in f if line.strip()]
+            out = [json.loads(line) for line in f if line.strip()]
+        for n, e in enumerate(out, 1):
+            missing = [k for k in LEDGER_KEYS if k not in e]
+            if missing:
+                raise ValueError(f"{self.path}: entry {n} lacks {', '.join(missing)} (SPEC 7.1)")
+        return out
 
     def uses(self, exp_id: str, symbol: str, day: int, stage: str = "signal") -> list[dict]:
         return [e for e in self.entries() if (e["exp_id"], e["stage"], e["symbol"], int(e["day"])) ==
-                (exp_id, stage, symbol, int(day))]
+                (exp_id, stage, symbol, int(day)) and e.get("sim_index", 0) == 0]
 
-    def check(self, exp_id: str, symbol: str, day: int, stage: str = "signal", rerun_reason: str | None = None):
+    def check(self, exp_id: str, symbol: str, day: int, stage: str = "signal", rerun_reason: str | None = None,
+              prereg_sha256: str | None = None):
+        for e in self.entries():
+            if e["prereg_sha256"] != prereg_sha256:
+                raise PreregChanged(f"prereg_sha256: this run has {prereg_sha256}, but {self.path} holds a line with "
+                                    f"{e['prereg_sha256']} (run {e['run_id']}); the pre-registration is frozen")
         prev = self.uses(exp_id, symbol, day, stage)
         if prev and not (rerun_reason and rerun_reason.strip()):
             raise TestDayReused(
@@ -104,11 +124,11 @@ class TestLedger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = self._acquire()
         try:
-            prev = self.check(exp_id, symbol, day, stage, rerun_reason)
+            prev = self.check(exp_id, symbol, day, stage, rerun_reason, prereg_sha256)
             rec = {"exp_id": exp_id, "stage": stage, "symbol": symbol, "day": int(day), "git_commit": git_commit,
                    "prereg_sha256": prereg_sha256, "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                    "run_id": run_id, "rerun_reason": rerun_reason, "n_previous": len(prev), **extra}
-            with open(self.path, "a", encoding="utf-8") as f:
+            with open(self.path, "a", encoding="utf-8", newline="\n") as f:
                 f.write(json.dumps(rec, sort_keys=True) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
@@ -122,7 +142,7 @@ class TestLedger:
         while True:
             try:
                 return os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
+            except (FileExistsError, PermissionError):  # Windows: PermissionError while it is being deleted
                 if time.monotonic() - t0 > timeout_s:
                     raise TimeoutError(f"ledger lock {self.lock} held for > {timeout_s}s (stale? delete it)")
                 time.sleep(0.05)

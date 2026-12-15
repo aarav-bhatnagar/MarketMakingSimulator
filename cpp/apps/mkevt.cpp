@@ -2,6 +2,7 @@
 // deletes, trades, reconnect snapshots, far levels and rare jumps).
 //   mkevt <out.evt> [--events N] [--seed S] [--symbol SYM] [--date YYYYMMDD]
 //         [--start-px TICKS] [--tick T] [--lot L] [--p-jump P] [--p-reconnect P]
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -43,6 +44,14 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    // Timestamps start at midnight of the header date (the apps check that they agree).
+    using namespace std::chrono;
+    const year_month_day ymd{year{static_cast<int>(date / 10000)}, month{date / 100 % 100}, day{date % 100}};
+    if (!ymd.ok()) {
+        std::fprintf(stderr, "--date is not a calendar date\n");
+        return 2;
+    }
+    cfg.start_ts_us = duration_cast<microseconds>(sys_days{ymd}.time_since_epoch()).count();
     const auto evs = mmsim::make_synthetic_events(cfg);
     std::string err;
     if (!mmsim::write_evt(out, mmsim::make_evt_header(date, symbol, tick, lot, 0), evs, err)) {

@@ -318,6 +318,20 @@ Full suite: 92 cases, 0 failures. ASan was not run because it is not installed o
 
 New `run_day` tests also cover changed future events and abs(q) ≤ q_max with cancels in flight. Suite: 128 cases pass in debug and under ASan.
 
+**Audit of the test-day protection (backtest-auditor, 2026-12-15, review of `0da2c8c`).** No test day had been simulated and no pre-registration exists yet. The files used in the tests are made up.
+
+| Finding | Fix | Test |
+|---|---|---|
+| `mmsim` and `splits.py` wrote different ledger lines; one `mmsim` line made `walkforward` raise KeyError | One line schema, repeat rule and lock file for both (SPEC §7.1); the ledger is found from the repository, not the working directory | Both suites read one fixture; eight threads logging the same experiment give one line |
+| `mmsim` could repeat a test day without a trace | A repeat of the same day and settings needs `--rerun-reason`; renaming the run, writing 1 as 1.0 or changing the fill target does not avoid it; a `fill_matched` search is one experiment | `mmsim` program run end to end on a synthetic day in a temporary git repository |
+| The pre-registration was checked for existence, not content | Every field must equal it (or a listed ablation), and the tuned fields, horizon and model must equal the fold's frozen selection file; whole day, clean git tree, one prereg hash for the whole ledger | 14 changed config fields, 5 selection fields and 4 signal fields are each refused with the field's name, with no ledger line and no run directory |
+| `execsmoke` and the browser build had no guard; a relabelled header passed as a dev day | `execsmoke` refuses test days; the browser build loads only `SYNTHETIC`; events must lie on the header date (5 s margin) | A day relabelled as BTC 2024-12-01 or as the demo market is refused. On the 8 dev files the first event comes 0.05 to 1.04 s after midnight and the last 8 to 48 ms before the next, so none needs the margin |
+| `fill_matched` accepted a signal | α = β = 0 is required on every day | Exit code 2 |
+| A model-latency sweep below 100 ms looked informative | Documented in SPEC §6: 1 µs to 100 ms give the same run | 1 µs, 1 ms and 100 ms give identical fills; 0 and 100.001 ms do not |
+| The decomposition test would have passed with a residual inventory PnL | The test rebuilds inventory PnL from the fill and grid rows, and injects a 0.01 USDT equity fault that the check must report | With the residual formula put back, the test fails |
+
+On the first 40 minutes of BTC 2024-12-01, `fills.csv` and `pnl_1min.csv` are byte-identical to those of the previous build.
+
 **M11 tests (browser simulator):**
 - **doctest** (`cpp/tests/test_backtest.cpp`, 3 cases): determinism, the trace not affecting the run, signal use (α = 0, stale, no lookahead), refusal of corrupt slices.
 - **Node** (`npm --prefix site run test:sim`), on the synthetic market: the decoded events have the SHA-256 of the generated ones; every signal value equals the imbalance formula recomputed from the events up to that time; repeated runs and a fresh instance give identical bytes; position, cash, fees and PnL rebuilt from the fill rows match the engine; invalid input is refused. With `--native DIR` it compares native `mmsim` run directories: 22 summary values bit-equal and every `fills.csv` row equal in four configurations, one with the signal (α = 1). The same held earlier on a recorded 16-minute development slice, which is not published.
@@ -444,6 +458,11 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | Site plan: a live demo on the synthetic market (M11), and later an explorer of precomputed real results (M10). Explorer rules: charts and statistics from logged runs only; any time series aggregated to 10 minutes or longer, with points at least 10 minutes apart; no event-level data, fills, quotes or model files; every chart cites its run ID | Live runs on recorded data; results without an explorer | The demo shows how the engine behaves, and the explorer shows what the study found. The rules follow clauses 9.2, 9.3 and 9.5(b) of the Tardis terms. The explorer waits for the tuned strategy and real runs. |
 | 2026-12-15 | M11: `synth_market.py`, a seeded generator with hand-set constants: a hidden order-flow pressure tilts displayed size, trade side and the direction of price jumps. Signal = 2 · (B − A)/(B + A) ticks on the best 5 levels | Resample or fit recorded events; reuse the random-walk test generator `synth.cpp` | Nothing is derived from recorded events; only the order of magnitude of published aggregates guided the constants. The correlation of the imbalance with the next 1 s mid move is 0.16 by construction, so α has a visible but mild effect. The formula is public and recomputed from the events in the test. |
 | 2026-12-15 | M11: the recorded-slice exporter (`export_slice.py`) was removed | Keep it as a local developer option | The native comparison runs equally well on the synthetic market, and with no exporter there is no recorded file that could reach the build. |
+| 2026-12-15 | Test days: the run must equal the frozen prereg field by field, and unknown fields are refused | Record the config and compare it in a later audit; check a list of important fields | A later audit comes after the test day is spent. A full comparison cannot miss a field that is added later. |
+| 2026-12-15 | Tuned parameters come from a frozen selection file per symbol and fold, tied to the prereg hash and `d_{i−1}` | Put them in the prereg; trust the command line | They are known only after tuning on `d_{i−1}`, which for later folds is itself a test day. Values are in `mmsim` units (ticks). |
+| 2026-12-15 | `mmsim` derives the experiment ID from a hash of the settings; a `fill_matched` search logs every step but counts once | A name given by the user; one line per search | A name can be changed to hide a repeat. Logging each step keeps aborted searches visible. |
+| 2026-12-15 | Ledger lock: a lock file created exclusively, as Python already did | OS file locks (`LockFileEx`, `flock`) | The same few lines work in both languages. A crash can leave the file behind; the error message says to delete it. |
+| 2026-12-15 | `execsmoke` refuses test days outright | Give it the prereg options | It is a smoke test with its own quoter, which can never equal the pre-registered one. |
 
 ## 14. Timeline
 
@@ -459,6 +478,7 @@ Known from the design, and to be expanded with evidence:
 | M4 perf + audit fixes | 2026-12-15 | f9d6b0f | L3 replay 0.16M → 4.46M ev/s (level-index key fix), bit-identical; auditor's M4 findings fixed; 106 test cases, ASan clean |
 | M5 AS baseline (C++) | 2026-12-15 | (worktree branch) | `strategy_as` + `mmsim` (JSON config, run dir, flat/fill-matched arms); 1 h BTC d1 smoke run; not ticked (dev-day tuning pending) |
 | M5 audit fixes | 2026-12-15 | (uncommitted) | Test-day guard and ledger, cancel-first message order, flagged `fill_matched`, whole-minute series, independent inventory PnL; 128 test cases, ASan clean; full-day BTC d1 result unchanged |
+| Test-day protection | 2026-12-15 | (uncommitted) | Shared ledger schema, prereg and selection enforced field by field, relabelled files refused; 135 C++ cases (debug and ASan) and 137 pytest cases pass |
 | M11 Browser simulator | 2026-12-15 | (uncommitted) | Shared day loop, WebAssembly build, site §8 on a synthetic market (241,866 events, 1.0 MB, seed 11); bit-identical to native `mmsim` in four configurations; under 0.1 s per run in headless Chrome |
 
 ## 15. Future work

@@ -34,7 +34,7 @@ std::vector<Event> synth_events() {
 
 // .sig v1 image: value(ts) every 100 ms over [t0, t1].
 template <class Fn>
-SigStream make_sig(Ts t0, Ts t1, Fn&& value) {
+SigStream make_sig(Ts t0, Ts t1, Fn&& value, Ts latency = 1000) {
     std::vector<std::byte> b(kSigV1HeaderBytes);
     std::memcpy(b.data(), kSigMagic, 8);
     const std::uint32_t h[2] = {1, kDate};
@@ -48,7 +48,7 @@ SigStream make_sig(Ts t0, Ts t1, Fn&& value) {
         b.insert(b.end(), r, r + kSigRecordBytes);
     }
     SigStream s;
-    REQUIRE(s.load(b, 1000, kDate, "TEST"));
+    REQUIRE(s.load(b, latency, kDate, "TEST"));
     return s;
 }
 
@@ -190,6 +190,28 @@ DayResult run(const DayConfig& c, const std::vector<Event>& ev, std::vector<Fill
     return run_day(c, h, ev, gaps, 0.0, false, nullptr, f, tr);
 }
 
+// Inventory PnL rebuilt from the output rows only (tick 0.1, lot 0.001): the position held
+// times each change of the mid, over the grid rows and fills in time order.
+double inventory_from_rows(const std::vector<TraceRow>& tr, const std::vector<FillRow>& f) {
+    double pnl = 0, mark = tr.front().mid;
+    Qty pos = 0;
+    const auto move_to = [&](double m) {
+        pnl += static_cast<double>(pos) * (m - mark) * 0.1 * 0.001;
+        mark = m;
+    };
+    std::size_t k = 0;
+    const auto fill = [&] {
+        move_to(f[k].mid);
+        pos = f[k++].pos_after;
+    };
+    for (const TraceRow& t : tr) {
+        while (k < f.size() && f[k].local_ts <= t.ts) fill();
+        move_to(t.mid);
+    }
+    while (k < f.size()) fill();
+    return pnl;
+}
+
 void cut_after(std::vector<Event>& ev, Ts t) {
     std::erase_if(ev, [t](const Event& e) { return e.local_ts_us > t; });
 }
@@ -229,6 +251,8 @@ TEST_CASE("backtest: warm-up, minute series and end-of-day booking") {
     auto ev = long_day();
     DayConfig c = day_cfg();
     std::vector<FillRow> f;
+    std::vector<TraceRow> tr;
+    std::span<const GapRange> gaps;
     const Ts start = ev.front().local_ts_us + kMinuteUs;  // the first event is on a whole minute
     const auto check_day = [&](const DayResult& r) {
         REQUIRE(r.started);
@@ -252,24 +276,35 @@ TEST_CASE("backtest: warm-up, minute series and end-of-day booking") {
         // independent inventory PnL closes the decomposition
         CHECK(r.decomp_ok);
         CHECK(r.inventory_pnl != 0.0);
+        CHECK(r.inventory_pnl == doctest::Approx(inventory_from_rows(tr, f)).epsilon(1e-9));
+        // ... and is not derived from the equity change: with a fault in the final equity it
+        // stays the same and the check fails. A residual would absorb the fault.
+        DayConfig bad = c;
+        bad.test_equity_fault = 0.01;
+        std::vector<FillRow> fb;
+        const DayResult b = run(bad, ev, fb, nullptr, gaps);
+        CHECK(b.inventory_pnl == r.inventory_pnl);
+        CHECK_FALSE(b.decomp_ok);
+        CHECK(b.decomp_error == doctest::Approx(-0.01).epsilon(1e-6));
         CHECK((r.ledger_ok && r.engine_ok && r.qmax_ok));
     };
     cut_after(ev, start + 4 * kMinuteUs - 1000);  // full last minute (minus a sliver)
-    DayResult r = run(c, ev, f);
+    DayResult r = run(c, ev, f, &tr);
     check_day(r);
     CHECK(r.start_ts == start);
     CHECK(r.pf.series().size() == 5);
     const bool exit_seen = r.pos_pre_eod != 0;
 
     cut_after(ev, start + 3 * kMinuteUs + 300'000);  // 0.3 s past a minute: merged
-    r = run(c, ev, f);
+    r = run(c, ev, f, &tr);
     check_day(r);
     CHECK(r.pf.series().size() == 4);
     CHECK((exit_seen || r.pos_pre_eod != 0));
 
     // Invalid book (a gap) at the warm-up end: a late start, then whole minutes again.
     const GapRange g{start - 50'000, start + 7'250'000};
-    r = run(c, ev, f, nullptr, {&g, 1});
+    gaps = {&g, 1};
+    r = run(c, ev, f, &tr, gaps);
     check_day(r);
     CHECK(r.start_ts == start + 7'300'000);
     CHECK(r.pf.series()[1].ts == start + kMinuteUs);
@@ -347,6 +382,29 @@ TEST_CASE("backtest: a stale signal counts as 0, and the model latency is applie
     CHECK(same_fills(f, fz));
     CHECK(tr.back().equity == tz.back().equity);
     CHECK(tr.back().equity != plain.back().equity);
+}
+
+TEST_CASE("backtest: model latencies from 1 us to 100 ms are the same run") {
+    // Records and decisions share the 100 ms grid, so a record stamped T is first used at
+    // T + 100 ms for every latency in (0, 100 ms] (SPEC §6).
+    const auto ev = long_day();
+    const EvtHeader h = make_evt_header(kDate, "TEST", 0.1, 0.001, ev.size());
+    const Ts t0 = ev.front().local_ts_us, t1 = ev.back().local_ts_us;
+    const auto wave = [](Ts t) { return static_cast<float>((t / 100'000) % 7 - 3) * 1e-5f; };
+    DayConfig c = day_cfg();
+    c.as.alpha = 1.0;
+    const auto go = [&](Ts latency) {
+        SigStream s = make_sig(t0, t1, wave, latency);
+        std::vector<FillRow> f;
+        run_day(c, h, ev, {}, 0.0, false, &s, f);
+        return f;
+    };
+    const auto ref = go(1);
+    CHECK(ref.size() > 10);
+    CHECK(same_fills(ref, go(1000)));
+    CHECK(same_fills(ref, go(100'000)));
+    CHECK_FALSE(same_fills(ref, go(0)));
+    CHECK_FALSE(same_fills(ref, go(100'001)));
 }
 
 TEST_CASE("fill_match: success and failure flags") {

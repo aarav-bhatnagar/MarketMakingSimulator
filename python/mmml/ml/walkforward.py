@@ -98,15 +98,19 @@ def run_walkforward(symbols: list[str], horizon: str, cfg: TrainConfig, exp_id: 
         raise SystemExit("--pool needs the same dates for every symbol")
     overlap_rows = None  # h / grid, set from the first loaded day
 
+    prereg = prereg_info(prereg_path)
+    prereg_sha = prereg["sha256"] if prereg else None
+    if prereg is None and Path(ledger_path).resolve() == DEFAULT_LEDGER.resolve():
+        raise SystemExit(f"the test days need a frozen pre-registration ({prereg_path} not found, SPEC 7.1); "
+                         f"for dev or synthetic days pass another --ledger")
     ledger = TestLedger(ledger_path)
     # Fail fast, before any work or run dir, if a planned test day was already used.
     # The check inside ``ledger.record`` (under a lock) remains the actual guard.
     for s in symbols:
         for f in walk_forward_folds(dates[s], min_test_index):
-            ledger.check(exp_id, s, f.test_date, "signal", rerun_reason)
+            ledger.check(exp_id, s, f.test_date, "signal", rerun_reason, prereg_sha)
 
     git = git_info()
-    prereg = prereg_info(prereg_path)
     run_dir = make_run_dir(runs_dir, exp_id)
     run_id = run_dir.name
     config = {"exp_id": exp_id, "run_id": run_id, "symbols": symbols, "pool": pool, "horizon": horizon_name(horizon_us),
@@ -176,7 +180,7 @@ def run_walkforward(symbols: list[str], horizon: str, cfg: TrainConfig, exp_id: 
                 val_m = signal_metrics(vpred[vpos].astype(np.float64), vxy.y, overlap_rows)
                 # ---- frozen: log the test-day use, then touch the test day once
                 ledger.record(exp_id, s, fold.test_date, stage="signal", git_commit=git["commit"],
-                              prereg_sha256=prereg["sha256"] if prereg else None, run_id=run_id,
+                              prereg_sha256=prereg_sha, run_id=run_id,
                               rerun_reason=rerun_reason, model_sha256=fp)
                 tday = cache.day(s, fold.test_date)
                 versions.add(tday.meta["featdump_version"])

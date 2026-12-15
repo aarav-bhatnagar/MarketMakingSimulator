@@ -268,6 +268,7 @@ Everything is configurable. These are the defaults:
 - `k` is calibrated per day from the warm-up period's **market trade prints' distance to mid**, `λ(δ) = A·e^{−kδ}` (not from our own fills, so no trading is needed in the warm-up). It is fitted on that day's **first 30 min only**, and that period is excluded from scoring.
 - **Requoting** happens when the target price moves ≥ `requote_ticks` or after `max_quote_age_ms`.
 - **M5 implementation details (strategy_as / mmsim; flagged for `backtest-auditor`).**
+  - **Model latency resolution.** Feature rows and decisions share this 100 ms grid, so a signal stamped T is first used at the decision T + 100 ms for every model latency from 1 µs to 100 ms: the runs are identical (unit-tested). A latency sweep inside that range says nothing about latency; only values above 100 ms differ, in steps of 100 ms. Latency 0 would use the signal at T itself and is not a realistic setting.
   - Units: prices in ticks; σ² is the variance rate of the mid in ticks²/s (debiased EWMA of Δmid²/Δt over `decision_ms` grid samples, a gap or invalid book restarts the return chain); τ in seconds; `q_unit` = the order size.
   - Decisions happen on the local-time grid T = k·`decision_ms` (default 100 ms) with the state after every event with `local_ts ≤ T`; orders are decided at T (arrival T + latency). One order per side.
   - k: OLS of ln N(dist ≥ d) on d over half-tick bins of the warm-up prints' distance to the exchange mid before their `local_ts` group, using bins with ≥ `k_min_count` prints and d ≤ `k_fit_max_ticks` (default 20); fallback `k_default`. The warm-up ends at first event + 30 min rounded up to a whole minute; scoring and the 1-min series start there, flat.
@@ -327,7 +328,7 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
   - The test day `d_i` is **touched exactly once** with frozen parameters.
 - **Same treatment for the baseline:** AS-only gets the same validation-day grid search over its own parameters, so any improvement isn't just from extra tuning.
 - **Within a day:** the first 30 min are the warm-up for k-calibration and EWMA state and are not scored. Feature windows only look backwards, and this is unit-tested by perturbing future events and asserting that past features don't change.
-- **Sampling instant (A1-S5).** The feature row at grid time `T` is the state after every event with `local_ts ≤ T` and none with `local_ts > T`. The `.sig` `ts_us` is `T`. No samples are taken inside a snapshot block or a reconnect gap, and labels whose `(T, T+h]` intersects a gap are dropped. The perturbation test changes a book row **and** a trade at `T+1 µs` and at exactly `T`. `mmsim` never applies a signal before `ts_us + model_latency_us` (default 1 ms, measured, and swept).
+- **Sampling instant (A1-S5).** The feature row at grid time `T` is the state after every event with `local_ts ≤ T` and none with `local_ts > T`. The `.sig` `ts_us` is `T`. No samples are taken inside a snapshot block or a reconnect gap, and labels whose `(T, T+h]` intersects a gap are dropped. The perturbation test changes a book row **and** a trade at `T+1 µs` and at exactly `T`. `mmsim` never applies a signal before `ts_us + model_latency_us` (default 1 ms, measured; a sweep is informative only above 100 ms, see §6).
 - **One model per fold (A1-S7).** The test-day model is exactly the model whose validation predictions tuned `α`; there is no refit. LightGBM hyperparameters are fixed **globally on the dev days** (§7.1); per fold, only early stopping and the `α/β/γ/requote` grid use `d_{i−1}`. AS gets the `(γ, requote)` grid; AS+ML gets the same grid crossed with `α` (and `β`), and nests AS at `α = 0`. Grid sizes for both arms are reported.
 - **Scalers (A1-N2).** The linear ablation fits its scaler and winsorisation on training days only. LightGBM determinism also sets `seed`, `bagging_seed`, `feature_fraction_seed` and `force_col_wise=true`.
 - **Overlapping labels (A1-N1).** With 100 ms sampling and h = 1 s / 5 s, labels overlap 10× / 50×, so per-fold IC standard errors use HAC or block methods.
@@ -338,10 +339,51 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
 - **Pre-registration.** Before the first test-day run, `configs/prereg.json` is frozen and its hash is recorded in every run dir. It lists the day list, the primary configuration, the grids, the model latency, order size, `q_max`, the k method and the primary metric.
 - **Primary comparison.** Exactly one comparison carries the headline claim and its CI: h = 1 s, full features, LightGBM, no spread skew, base fees, 5 ms entry latency. Every ablation is secondary and reported with Holm-adjusted p-values or without significance language. The site's results explorer is labelled "test-day sensitivity, not used for selection".
 - **Test ledger.** `results/test_ledger.jsonl` gets a line every time a test day is simulated, including re-runs after bug fixes. The README reports the count.
-- **Enforcement in `mmsim`** (`cpp/apps/day_guard.hpp`). The symbol and date come from the `.evt` header, never the file name.
-  - Runs without a pre-registration: the dev days of BTCUSDT and ETHUSDT (2024-12-01, 2025-01-01, 2025-02-01, 2025-03-01), and the generated demo market (exactly symbol `SYNTHETIC`, date 20000101), which is neither a dev day nor a test day.
-  - Any other symbol or date is refused (exit code 5) unless `--prereg FILE` names a JSON object with `"frozen": true`, the keys `test_days` (`{"BTCUSDT": [20250401, ...], ...}`), `primary_config`, `grids`, `model_latency_us`, `order_notional`, `q_max_units`, `k_method` and `primary_metric`, and this symbol and date in `test_days`. Its SHA-256 goes into `meta.json` and every ledger line. `mmsim` does not check that the run's parameters match the file; the ledger line holds the full config for that audit.
-  - One ledger line is appended **before** every `run_day`, including each `fill_matched` search step, so aborted runs count too. If the line cannot be written, the run is refused. The path is relative to the working directory, and `results/` must exist.
+- **Enforcement** (`cpp/apps/day_guard.hpp`, `python/mmml/ml/splits.py`). The symbol and date come from the `.evt` header, never the file name.
+  - **Unguarded runs:** the dev days of BTCUSDT and ETHUSDT (2024-12-01, 2025-01-01, 2025-02-01, 2025-03-01), and the generated demo market (exactly symbol `SYNTHETIC`, date 20000101), which is neither a dev day nor a test day. Any other symbol or date is a test day.
+  - **Relabelled files:** on every run, each loaded event's `local_ts` must lie on the header's UTC date, with 5 s of margin on both sides for messages received around midnight.
+  - **A test day in `mmsim`** needs `--prereg FILE --selection FILE` and is refused (exit code 5, with the name of the wrong field) unless all of this holds:
+    - the whole day is run (`minutes` = 0);
+    - the git tree is clean (the ledger itself may be modified) and `mmsim.exe` lies in the main checkout, not in a linked worktree, which would have its own ledger;
+    - every config field except the tuned ones, the run name, the arm and `fill_matched.target_fills` equals `primary_config`, or the ablation named with `--ablation NAME`. Missing and unknown fields are refused too;
+    - the tuned fields (`as.gamma`, `as.requote_ticks`, `as.extra_half_spread_ticks`, `as.alpha`, `as.beta`) equal the fold's selection file;
+    - with `--sig`, the file is version 2 and its horizon, model ID and model hash equal the selection's;
+    - the ledger rules below hold.
+  - `fill_matched` requires `alpha = beta = 0` on every day. On a test day its `target_fills` must be the fill count of the AS+ML run of that day. `mmsim` cannot check this; the ledger line and `summary.json` hold both numbers for the audit.
+  - `execsmoke` refuses every test day. The browser build loads only the symbol `SYNTHETIC`. `walkforward` refuses to use `results/test_ledger.jsonl` when there is no pre-registration.
+- **Pre-registration file** (`configs/prereg.json`, schema `mmsim-prereg-1`):
+
+| Key | Value |
+|---|---|
+| `schema`, `frozen` | `"mmsim-prereg-1"`, `true` |
+| `test_days` | `{symbol: [YYYYMMDD, ...]}` |
+| `primary_config` | The complete `mmsim` config (see `configs/as_default.json`) without `name`, `arm`, the five tuned fields and `fill_matched.target_fills` |
+| `grids` | Non-empty object: the search grid per tuned field (recorded, not checked against the selection) |
+| `horizon_us` | Label horizon of the primary model |
+| `model_latency_us`, `order_notional`, `q_max_units` | Must equal the values in `primary_config` |
+| `k_method`, `primary_metric` | Text |
+| `ablations` | `{name: {"config": patch, "selection": name, "horizon_us": N}}`; every key is optional. `config` is a JSON merge patch on `primary_config` and may not set a tuned field. `selection` (default `"primary"`) names the selection the ablation uses |
+
+- **Selection file** (one per symbol, fold and selection name; schema `mmsim-selection-1`), written after tuning on `d_{i−1}` and before the test day is run:
+
+| Key | Value |
+|---|---|
+| `schema`, `frozen` | `"mmsim-selection-1"`, `true` |
+| `selection` | `"primary"`, or the name an ablation refers to |
+| `symbol`, `test_day`, `val_day` | `val_day` must be `d_{i−1}`: the newest dev or test day before `test_day` |
+| `prereg_sha256` | Hash of the pre-registration it was made under |
+| `strategies` | `{"as": {...}, "as_ml": {...}}`, each with exactly the five tuned fields in `mmsim` units. `as` has `alpha = beta = 0`. `mmsim` uses `as_ml` when `--sig` is given, else `as` (also for `flat` and `fill_matched`) |
+| `signal` | `{"horizon_us", "model_id", "model_sha256"}` of the frozen model (`as_ml` only) |
+
+- **Ledger format.** `<repository>/results/test_ledger.jsonl`, located from the executable or the package, never from the working directory. It is one JSON object per line and is shared by Python (`stage` = `signal`: predictions and IC on the test day) and `mmsim` (`stage` = `simulate`).
+  - Keys of every line: `exp_id`, `stage`, `symbol`, `day` (YYYYMMDD integer), `git_commit`, `prereg_sha256`, `run_id`, `rerun_reason` (text or null), `timestamp_utc` (ISO 8601), `n_previous` (earlier uses of the same key).
+  - `signal` adds `model_sha256`. `simulate` adds `sim_index`, `purpose`, `extra_half_spread_ticks`, `arm`, `strategy`, `ablation`, `selection`, `selection_sha256`, `model_sha256`, `sig_sha256`, `config_sha256` and `config`.
+  - `mmsim` sets `exp_id` to `sim-` plus 16 hex digits of `config_sha256`, the hash of the settings (arm, strategy, fixed and tuned fields, model). The run name, the fill target and the spelling of numbers do not enter it.
+  - **One use:** (`exp_id`, `stage`, `symbol`, `day`) may appear once. A repeat needs `--rerun-reason TEXT`, which is logged. So does a run whose selection file differs from the one used earlier for the same day and selection name.
+  - A line is appended **before** every `run_day`, so aborted runs count. The steps of one `fill_matched` search share a `run_id` and have `sim_index` 0, 1, 2, ...; only `sim_index` 0 (or a line without that key) counts as a use.
+  - Every line must carry the same `prereg_sha256`. A different one is refused whatever the reason.
+  - Check and append happen under an exclusive lock file (`test_ledger.jsonl.lock`) that both languages use. If the line cannot be written, the run is refused.
+  - Both test suites read `cpp/tests/fixtures/test_ledger.jsonl` (made-up values) and check their own lines against its keys.
 - `backtest-auditor` must review any change to features, labels, splits, fills or metrics.
 
 ## 8. Metrics and statistics

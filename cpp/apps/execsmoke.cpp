@@ -5,7 +5,8 @@
 // from the fill reports vs Portfolio, engine own volume vs our order table).
 // Quoting stops 1 s before the slice end: begin_liquidation() sends the cancels through
 // the cancel latency, the remaining events are still replayed, then liquidate() (A1-S9).
-// Not a strategy evaluation: no parameters are tuned here.
+// Not a strategy evaluation: no parameters are tuned here. Its quoter can never equal the
+// pre-registered one, so any day that mmsim guards (SPEC §7.1) is refused with exit code 5.
 //
 // usage: execsmoke <file.evt> [--start-min 30] [--minutes 60] [--qty 1] [--qmax 10]
 //                  [--latency-us 5000] [--requote-ms 100] [--cancel-model uniform|front|back]
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "app_util.hpp"
+#include "day_guard.hpp"
 #include "mmsim/event_reader.hpp"
 #include "mmsim/exec_sim.hpp"
 
@@ -64,6 +66,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     const EvtHeader hdr = rd.header();
+    if (app::is_guarded_day(rd.symbol(), hdr.date)) {
+        std::fprintf(stderr, "refused: %s %u is not a dev day (SPEC 7.1)\n", std::string(rd.symbol()).c_str(),
+                     hdr.date);
+        return 5;
+    }
     std::vector<Event> ev;
     ev.reserve(8u << 20);
     Ts t0 = -1, t_end = 0;
@@ -84,6 +91,10 @@ int main(int argc, char** argv) {
     if (ev.empty()) {
         std::fprintf(stderr, "no events\n");
         return 1;
+    }
+    if (std::string err; !app::check_event_dates(ev, hdr.date, err)) {
+        std::fprintf(stderr, "refused: %s\n", err.c_str());
+        return 5;
     }
     const Ts t_quote = t0 + start_min * 60'000'000;
 

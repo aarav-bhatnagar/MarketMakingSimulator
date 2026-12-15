@@ -4,14 +4,17 @@
 // pnl_1min.csv, fills.csv, summary.json.
 //
 // usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME]
-//              [--sig FILE] [--prereg FILE] [--set /json/pointer=value]...
+//              [--sig FILE] [--set /json/pointer=value]...
+//              [--prereg FILE --selection FILE [--ablation NAME] [--rerun-reason TEXT]]
 //   --minutes N : only the first N minutes of the day's local time (warm-up included)
 //   --sig FILE  : .sig of the same day and symbol (AS + ML); required when alpha or beta != 0
-//   --prereg    : frozen pre-registration (configs/prereg.json, SPEC §7.1); required for
-//                 any .evt whose header is not a dev day (d1-d4 of BTCUSDT, ETHUSDT) or
-//                 the generated demo market (SYNTHETIC 20000101).
-//                 Every run_day on such a day first appends a line to
-//                 results/test_ledger.jsonl (relative to the working directory).
+//   --prereg, --selection : the frozen pre-registration and the fold's frozen selection
+//                 (SPEC §7.1). Required for any .evt whose header is not a dev day (d1-d4 of
+//                 BTCUSDT, ETHUSDT) or the generated demo market (SYNTHETIC 20000101). The
+//                 run must then equal them field by field, the git tree must be clean, and
+//                 every run_day first appends a line to <repo>/results/test_ledger.jsonl.
+//   --ablation  : run the named ablation of the prereg instead of its primary_config
+//   --rerun-reason : allow a logged repeat of a test day with the same configuration
 //   --set       : override a config value, e.g. --set /as/gamma=0.01 (value parsed as JSON)
 //
 // Arms (SPEC §8): "as" (the baseline), "flat" (no trading control) and "fill_matched"
@@ -56,7 +59,9 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr Ts kMin = kMinuteUs;
-constexpr const char* kLedgerPath = "results/test_ledger.jsonl";
+
+// Leaves the fill_matched search when a ledger line cannot be written.
+struct LedgerRefused {};
 
 json default_config() {
     return json{
@@ -178,30 +183,15 @@ bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
             err = "fill_matched needs fill_matched.target_fills > 0";
             return false;
         }
+        if (c.arm == "fill_matched" && (c.as.alpha != 0 || c.as.beta != 0)) {
+            err = "fill_matched is plain AS: as.alpha and as.beta must be 0";
+            return false;
+        }
     } catch (const std::exception& ex) {
         err = ex.what();
         return false;
     }
     return true;
-}
-
-std::string run_cmd(const char* cmd) {
-    std::string out;
-#ifdef _WIN32
-    FILE* p = _popen(cmd, "r");
-#else
-    FILE* p = popen(cmd, "r");
-#endif
-    if (!p) return out;
-    char buf[256];
-    while (std::fgets(buf, sizeof buf, p)) out += buf;
-#ifdef _WIN32
-    _pclose(p);
-#else
-    pclose(p);
-#endif
-    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-    return out;
 }
 
 // Full-file SHA-256, cached in "<file>.sha256" next to it ("hex size mtime").
@@ -335,17 +325,18 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
           {"liq_shortfall_lots", st.liq_shortfall_qty}}}};
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
+// The whole program. `root` is the repository whose git state and test ledger are used.
+int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
     if (argc < 3) {
         std::fprintf(stderr,
-                     "usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME] [--sig FILE] [--prereg FILE] [--set /ptr=json]...\n");
+                     "usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME] [--sig FILE] [--set /ptr=json]...\n"
+                     "       [--prereg FILE --selection FILE [--ablation NAME] [--rerun-reason TEXT]]\n");
         return 2;
     }
     const std::string cfg_path = argv[1], evt_path = argv[2];
     long long minutes = 0;
-    std::string out_root = "results/runs", name_override, sig_path, prereg_path;
+    std::string out_root = "results/runs", name_override, sig_path, rerun_reason;
+    app::TestDayRequest rq;
     std::vector<std::pair<std::string, std::string>> sets;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
@@ -358,7 +349,10 @@ int main(int argc, char** argv) {
         else if (a == "--out") out_root = v;
         else if (a == "--name") name_override = v;
         else if (a == "--sig") sig_path = v;
-        else if (a == "--prereg") prereg_path = v;
+        else if (a == "--prereg") rq.prereg_path = v;
+        else if (a == "--selection") rq.selection_path = v;
+        else if (a == "--ablation") rq.ablation = v;
+        else if (a == "--rerun-reason") rerun_reason = v;
         else if (a == "--set") {
             const auto eq = v.find('=');
             if (eq == std::string::npos || v.empty() || v[0] != '/') {
@@ -413,13 +407,50 @@ int main(int argc, char** argv) {
     const EvtHeader hdr = rd.header();
     const std::string sym(hdr.symbol, strnlen(hdr.symbol, sizeof hdr.symbol));
     const bool test_day = app::is_guarded_day(sym, hdr.date);
-    app::Prereg prereg;
+    const app::GitState git = app::git_state(root);
+    const std::string ledger_path = (root / app::kLedgerRel).string();
+    const auto refuse = [&](const std::string& why) {
+        std::fprintf(stderr, "refused: %s %u (SPEC 7.1): %s\n", sym.c_str(), hdr.date, why.c_str());
+        return 5;
+    };
+    app::TestDayPlan plan;
+    json ledger_line;
     if (test_day) {
-        if (prereg_path.empty()) err = "no --prereg file given";
-        if (prereg_path.empty() || !app::load_prereg(prereg_path, sym, hdr.date, prereg, err)) {
-            std::fprintf(stderr, "refused: %s %u is not a dev day (SPEC 7.1): %s\n", sym.c_str(), hdr.date, err.c_str());
-            return 5;
-        }
+        rq.symbol = sym;
+        rq.date = hdr.date;
+        rq.config = cfg;
+        rq.minutes = minutes;
+        rq.has_sig = !sig_path.empty();
+        if (!app::check_test_day(rq, plan, err)) return refuse("not a dev day: " + err);
+        if (root.empty() || !fs::is_directory(root / ".git"))
+            return refuse("repository: mmsim.exe must lie inside the main checkout, not a linked worktree");
+        if (!git.known) return refuse("git: cannot read the commit or the status");
+        if (git.dirty) return refuse("git: the working tree is not clean");
+        ledger_line = json{{"exp_id", plan.exp_id},
+                           {"stage", "simulate"},
+                           {"symbol", sym},
+                           {"day", hdr.date},
+                           {"git_commit", git.commit},
+                           {"prereg_sha256", plan.prereg_sha256},
+                           {"run_id", nullptr},
+                           {"rerun_reason", rerun_reason.empty() ? json() : json(rerun_reason)},
+                           {"timestamp_utc", nullptr},
+                           {"n_previous", 0},
+                           {"sim_index", 0},
+                           {"purpose", nullptr},
+                           {"extra_half_spread_ticks", nullptr},
+                           {"arm", rc.arm},
+                           {"strategy", plan.strategy},
+                           {"ablation", rq.ablation},
+                           {"selection", plan.selection},
+                           {"selection_sha256", plan.selection_sha256},
+                           {"model_sha256", plan.model_sha256.empty() ? json() : json(plan.model_sha256)},
+                           {"sig_sha256", sig_path.empty() ? json() : json(app::sha256_file(sig_path))},
+                           {"config_sha256", plan.config_sha256},
+                           {"config", cfg}};
+        // Fail before any work; the check that counts is repeated under the ledger lock.
+        int n_previous = 0;
+        if (!app::check_ledger(ledger_path, ledger_line, n_previous, err)) return refuse(err);
     }
     std::vector<Event> ev;
     ev.reserve(minutes > 0 ? std::min<std::size_t>(hdr.n_events, static_cast<std::size_t>(minutes) * 3'000'000)
@@ -444,6 +475,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "no events\n");
         return 1;
     }
+    // The header decides whether a day is guarded, so the events must agree with it.
+    if (!app::check_event_dates(ev, hdr.date, err)) return refuse(err);
     std::vector<GapRange> gaps;
     find_reconnect_gaps(ev, gaps);
 
@@ -454,6 +487,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }
+        if (test_day && !app::check_test_sig(plan, sig_stream.meta(), err)) return refuse(err);
         sig = &sig_stream;
     } else if (rc.as.alpha != 0 || rc.as.beta != 0) {
         std::fprintf(stderr, "as.alpha / as.beta are non-zero but no --sig was given\n");
@@ -463,14 +497,15 @@ int main(int argc, char** argv) {
     // Run directory (created first, so that ledger lines can name it).
     const std::string run_id = utc_stamp("%Y%m%dT%H%M%SZ") + "_" + rc.name + "_" + sym + "_" + std::to_string(hdr.date);
     fs::path dir = fs::path(out_root) / run_id;
-    for (int k = 2; fs::exists(dir); ++k) dir = fs::path(out_root) / (run_id + "_" + std::to_string(k));
     std::error_code ec;
-    fs::create_directories(dir, ec);
+    fs::create_directories(out_root, ec);
+    // create_directory says whether it made the directory, so parallel runs never share one.
+    for (int k = 2; !ec && !fs::create_directory(dir, ec); ++k)
+        dir = fs::path(out_root) / (run_id + "_" + std::to_string(k));
     if (ec) {
         std::fprintf(stderr, "cannot create %s\n", dir.string().c_str());
         return 1;
     }
-    const std::string git_commit = run_cmd("git rev-parse HEAD 2>NUL");
 
     // Run the arm. Every simulation goes through simulate(), which writes the ledger line
     // of a test day before the run, so an aborted run is counted too.
@@ -480,23 +515,12 @@ int main(int argc, char** argv) {
     int n_sims = 0;
     auto simulate = [&](double x, const char* purpose) {
         if (test_day) {
-            const json line{{"utc", utc_stamp("%Y-%m-%dT%H:%M:%SZ")},
-                            {"symbol", sym},
-                            {"date", hdr.date},
-                            {"run_id", dir.filename().string()},
-                            {"arm", rc.arm},
-                            {"purpose", purpose},
-                            {"sim_index", n_sims},
-                            {"extra_half_spread_ticks", x},
-                            {"minutes_limit", minutes},
-                            {"sig", sig_path},
-                            {"config", cfg},
-                            {"prereg_sha256", prereg.sha256},
-                            {"git_commit", git_commit}};
-            if (!app::append_ledger(kLedgerPath, line, err)) {
-                std::fprintf(stderr, "refused: %s\n", err.c_str());
-                std::exit(5);
-            }
+            ledger_line["run_id"] = dir.filename().string();
+            ledger_line["timestamp_utc"] = utc_stamp("%Y-%m-%dT%H:%M:%SZ");
+            ledger_line["purpose"] = purpose;
+            ledger_line["sim_index"] = n_sims;
+            ledger_line["extra_half_spread_ticks"] = x;
+            if (!app::record_ledger(ledger_path, ledger_line, err)) throw LedgerRefused{};
         }
         ++n_sims;
         const auto w0 = std::chrono::steady_clock::now();
@@ -507,11 +531,16 @@ int main(int argc, char** argv) {
     };
     FillMatchResult fm;
     const bool is_fm = rc.arm == "fill_matched";
-    if (is_fm) {
-        fm = match_fills(rc.fm, [&](double x) { return simulate(x, "fill_matched_search"); });
-        if (extra != fm.extra) simulate(fm.extra, "fill_matched_final");  // report the closest one
-    } else {
-        simulate(extra, "run");
+    try {
+        if (is_fm) {
+            fm = match_fills(rc.fm, [&](double x) { return simulate(x, "fill_matched_search"); });
+            if (extra != fm.extra) simulate(fm.extra, "fill_matched_final");  // report the closest one
+        } else {
+            simulate(extra, "run");
+        }
+    } catch (const LedgerRefused&) {
+        fs::remove(dir, ec);  // still empty
+        return refuse(err);
     }
 
     std::ofstream(dir / "config.json") << cfg.dump(2) << '\n';
@@ -521,8 +550,8 @@ int main(int argc, char** argv) {
     json meta{{"run_id", dir.filename().string()},
               {"created_utc", utc_stamp("%Y-%m-%dT%H:%M:%SZ")},
               {"engine_version", std::string(version())},
-              {"git_commit", git_commit},
-              {"git_dirty", !run_cmd("git status --porcelain 2>NUL").empty()},
+              {"git_commit", git.commit},
+              {"git_dirty", git.dirty},
               {"config_path", cfg_path},
               {"minutes_limit", minutes},
               {"test_day", test_day},
@@ -530,8 +559,12 @@ int main(int argc, char** argv) {
               {"inputs",
                {{"evt", {{"path", fs::absolute(evt_path).string()}, {"bytes", fs::file_size(evt_path, ec)}, {"sha256", evt_hash}}}}}};
     if (test_day) {
-        meta["prereg"] = {{"path", fs::absolute(prereg.path).string()}, {"sha256", prereg.sha256}};
-        meta["test_ledger"] = fs::absolute(kLedgerPath).string();
+        meta["prereg"] = {{"path", fs::absolute(rq.prereg_path).string()}, {"sha256", plan.prereg_sha256}};
+        meta["selection"] = {{"path", fs::absolute(rq.selection_path).string()}, {"sha256", plan.selection_sha256}};
+        meta["ablation"] = rq.ablation;
+        meta["exp_id"] = plan.exp_id;
+        meta["rerun_reason"] = ledger_line["rerun_reason"];
+        meta["test_ledger"] = ledger_path;
     }
     if (sig)
         meta["inputs"]["sig"] = {{"path", fs::absolute(sig_path).string()},
@@ -614,4 +647,16 @@ int main(int argc, char** argv) {
                     (unsigned long long)fm.allowed_diff, fm.extra, n_sims);
     if (!(R.ledger_ok && R.engine_ok && R.qmax_ok && R.decomp_ok && R.pf.position() == 0)) return 3;
     return is_fm && !fm.matched() ? 4 : 0;
+}
+
+}  // namespace
+
+// The repository is found from the executable, never from the working directory.
+int main(int argc, char** argv) {
+    fs::path exe = argc > 0 ? argv[0] : "";
+#ifdef _WIN32
+    char* full = nullptr;
+    if (_get_pgmptr(&full) == 0 && full) exe = full;
+#endif
+    return run_mmsim(argc, argv, app::find_repo_root(exe.parent_path()));
 }

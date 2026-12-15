@@ -241,7 +241,7 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
         if (s.size() >= 2 && t_end - s.back().ts < rc.pnl_us - kQuoteStopUs) sim->portfolio().drop_last_sample();
         sim->portfolio().sample(t_end, last_bb, last_ba);
     }
-    R.eq_final = sim->portfolio().equity_mid(last_bb, last_ba);
+    R.eq_final = sim->portfolio().equity_mid(last_bb, last_ba) + rc.test_equity_fault;
 
     // Decomposition from the fill rows (quote currency):
     // pnl = spread_capture + inventory_pnl - maker_fees - (liq_cost + liq_fees)
