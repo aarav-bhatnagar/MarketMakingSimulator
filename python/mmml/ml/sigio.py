@@ -36,6 +36,7 @@ CLI::
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import struct
@@ -134,6 +135,12 @@ def visible_ts(rec: np.ndarray, model_latency_us: int) -> np.ndarray:
 
 
 # ------------------------------------------------------------------------------------- CLI
+def _model_sha256(path: Path) -> str:
+    """SHA-256 as in ``FrozenModel.fingerprint``: of the serialised text, utf-8, with ``\\n``
+    newlines (walkforward writes it with ``write_text``, which uses CRLF on Windows)."""
+    return hashlib.sha256(Path(path).read_text(encoding="utf-8").encode()).hexdigest()
+
+
 def from_run(run_dir: Path, out_dir: Path | None = None,
              model_latency_us: int = DEFAULT_MODEL_LATENCY_US) -> list[dict]:
     """Re-wrap a walk-forward run's v1 ``.sig`` files (val + test per fold) as v2 with model
@@ -150,8 +157,17 @@ def from_run(run_dir: Path, out_dir: Path | None = None,
     for fp in folds:
         rec = json.loads(fp.read_text())
         s, test, val = rec["symbol"], rec["test_date"], rec["val_date"]
+        train_dates = rec.get("train_dates") or []
+        if not train_dates or not (max(train_dates) < val < test):
+            raise ValueError(f"{fp.name}: fold dates violate max(train) < val < test "
+                             f"(train max {max(train_dates) if train_dates else None}, val {val}, test {test})")
+        mpath = Path(rec["model_path"])
+        if not mpath.is_absolute() or not mpath.exists():
+            mpath = run_dir / "models" / mpath.name
+        if _model_sha256(mpath) != rec["model_sha256"]:
+            raise ValueError(f"{fp.name}: model_sha256 does not match {mpath}")
         src_dir = run_dir / "sig" / s / f"fold_{test}"
-        model_id = Path(rec["model_path"]).stem
+        model_id = mpath.stem
         for role, date in (("val", val), ("test", test)):
             src = src_dir / f"{s}_{date}.{role}.sig"
             want = rec["sig"][role]["sha256_head_tail_1mb"]

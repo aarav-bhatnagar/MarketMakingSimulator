@@ -131,6 +131,10 @@ Version 1 (`mmml.data.evt.write_sig`, still written by `walkforward`, still read
 
 **Visibility:** `visible_ts = ts_us + model_latency_us`, where the latency is the **consumer's** configured value (so one file serves a whole latency sweep; `mmsim` logs the value it used). `SigStream::advance_to(t)` consumes only records with `visible_ts <= t` (the boundary is inclusive and unit-tested). Writers must never pre-shift `ts_us`, or the latency would be applied twice. Staleness is measured from the feature time: `stale(t, max_age) = !valid || t - ts_us > max_age`.
 
+**Day/symbol check:** backtests load with `SigStream::load(buf, latency, expected_date, expected_symbol)` (or `load_sig_file` with the same arguments), which fails on a header for another day or symbol. The unchecked overload is for tools and tests only. `sigio from-run` refuses a fold unless `max(train_dates) < val_date < test_date` and the model file hashes to the fold's `model_sha256`.
+
+**Freshness gate (AS+ML):** the default max age is one feature grid step plus the model latency, `sig_default_max_age_us(latency) = 100 ms + model_latency_us`. AS+ML may use `value()` only when `fresh(t, max_age)` holds; otherwise it quotes as plain AS (`α·ŝ` term = 0). After a reconnect gap the pre-gap value therefore stops being used at `ts_us + max_age`.
+
 ## 4. C++ engine (`cpp/`)
 
 | Module | Responsibility |
@@ -262,7 +266,7 @@ Everything is configurable. These are the defaults:
 
 **AS + ML:**
 
-- `r' = r + α·ŝ·s`, where `ŝ` is the latest visible predicted forward mid return.
+- `r' = r + α·ŝ·s`, where `ŝ` is the latest visible predicted forward mid return, used only while `fresh(t, 100 ms + model_latency_us)` holds (§3.2); a stale signal gives `ŝ = 0`.
 - Option, ablated: `spread_skew`, which widens the side the signal points against by `β·|ŝ|`.
 - `α` (and `β`) are tuned on validation days only.
 

@@ -82,25 +82,36 @@ def test_reader_rejects_count_mismatch(tmp_path):
         read_sig_any(p)
 
 
-def test_from_run_cli(tmp_path):
-    """A minimal walk-forward run dir: config + one fold json + v1 val/test sigs."""
+def _mini_run(tmp_path, train_dates=(20250601, 20250602, 20250603), val=20250604, test=20250605):
+    """A minimal walk-forward run dir: config + one fold json + model file + v1 val/test sigs."""
     import json
 
     from mmml.ml.rundir import file_hash
 
     rd = tmp_path / "run"
     (rd / "folds").mkdir(parents=True)
+    (rd / "models").mkdir()
     (rd / "config.json").write_text(json.dumps({"horizon_us": 1_000_000}))
-    sd = rd / "sig" / "BTCUSDT" / "fold_20250605"
-    sha = hashlib.sha256(b"model").hexdigest()
+    model_text = "tree\nversion=v4\n"
+    mpath = rd / "models" / f"BTCUSDT_{test}.txt"
+    mpath.write_text(model_text)  # CRLF on Windows, as walkforward writes it
+    sha = hashlib.sha256(model_text.encode()).hexdigest()  # FrozenModel.fingerprint
+    sd = rd / "sig" / "BTCUSDT" / f"fold_{test}"
     sig = {}
-    for role, d in (("val", 20250604), ("test", 20250605)):
+    for role, d in (("val", val), ("test", test)):
         p = sd / f"BTCUSDT_{d}.{role}.sig"
         write_sig(p, FIXTURE_TS, FIXTURE_VAL, d, "BTCUSDT")
         sig[role] = file_hash(p)
-    (rd / "folds" / "BTCUSDT_20250605.json").write_text(json.dumps(
-        {"symbol": "BTCUSDT", "test_date": 20250605, "val_date": 20250604, "model_sha256": sha,
-         "model_path": str(rd / "models" / "BTCUSDT_20250605.txt"), "sig": sig}))
+    fold = {"symbol": "BTCUSDT", "test_date": test, "val_date": val, "train_dates": list(train_dates),
+            "model_sha256": sha, "model_path": str(mpath), "sig": sig}
+    (rd / "folds" / f"BTCUSDT_{test}.json").write_text(json.dumps(fold))
+    return rd, sha, sd
+
+
+def test_from_run_cli(tmp_path):
+    import json
+
+    rd, sha, sd = _mini_run(tmp_path)
     assert main(["from-run", str(rd), "--model-latency-us", "2000"]) == 0
     meta, rec = read_sig_any(rd / "sig_v2" / "BTCUSDT" / "fold_20250605" / "BTCUSDT_20250605.test.sig")
     assert meta == SigMeta(20250605, "BTCUSDT", 1_000_000, 2000, "BTCUSDT_20250605", sha)
@@ -112,3 +123,34 @@ def test_from_run_cli(tmp_path):
     p.write_bytes(p.read_bytes()[:-16])
     with pytest.raises(ValueError, match="hash"):
         from_run(rd)
+
+
+@pytest.mark.parametrize("train,val,test", [
+    ((20250601, 20250604), 20250604, 20250605),  # train overlaps val
+    ((20250601, 20250602), 20250605, 20250605),  # val == test
+    ((20250601, 20250602), 20250606, 20250605),  # val after test
+    ((), 20250604, 20250605),                     # no training days recorded
+])
+def test_from_run_rejects_bad_fold_dates(tmp_path, train, val, test):
+    rd, _, _ = _mini_run(tmp_path, train, val, test)
+    with pytest.raises(ValueError, match="max\\(train\\) < val < test"):
+        from_run(rd)
+
+
+def test_from_run_rejects_model_hash_mismatch(tmp_path):
+    rd, _, _ = _mini_run(tmp_path)
+    (rd / "models" / "BTCUSDT_20250605.txt").write_text("tree\nversion=v4\nedited\n")
+    with pytest.raises(ValueError, match="model_sha256"):
+        from_run(rd)
+
+
+def test_from_run_on_real_walkforward_run(tmp_path):
+    """The model-hash check accepts what walkforward actually writes."""
+    from test_ml_walkforward import _run, _write
+
+    rd = _run(_write(tmp_path / "feat"), tmp_path, "sigio")
+    man = from_run(rd)
+    assert sum(m["role"] == "test" for m in man) == 3
+    for m in man:
+        meta, _ = read_sig_any(m["path"])
+        assert meta.model_sha256 == m["model_sha256"] and meta.horizon_us == 1_000_000

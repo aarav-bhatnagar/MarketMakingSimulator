@@ -160,3 +160,49 @@ TEST_CASE("sig_stream: reads the fixture written by python/mmml/ml/sigio.py") {
     SigStream missing;
     CHECK_FALSE(load_sig_file("cpp/tests/fixtures/does_not_exist.sig", 0, missing, err));
 }
+
+TEST_CASE("sig_stream: wrong day or symbol fails to load") {
+    const auto img = make_sig(2, {{1000, 0.5f}});  // 20250601 ETHUSDT
+    SigStream s;
+    CHECK(s.load(img, 1000, 20250601u, "ETHUSDT"));
+    CHECK(s.size() == 1);
+    CHECK_FALSE(s.load(img, 1000, 20250602u, "ETHUSDT"));
+    CHECK(s.size() == 0);
+    CHECK(s.meta().version == 0);
+    CHECK_FALSE(s.advance_to(1'000'000));
+    CHECK_FALSE(s.load(img, 1000, 20250601u, "BTCUSDT"));
+    CHECK_FALSE(s.load(img, 1000, 20250601u, "ETHUSD"));  // prefix is not a match
+    CHECK_FALSE(s.error().empty());
+
+    std::string err;
+    CHECK(load_sig_file("cpp/tests/fixtures/sig_v2_roundtrip.sig", 1000, 20250601u, "BTCUSDT", s, err));
+    CHECK_FALSE(load_sig_file("cpp/tests/fixtures/sig_v2_roundtrip.sig", 1000, 20250601u, "ETHUSDT", s, err));
+    CHECK(err.find("symbol") != std::string::npos);
+    CHECK_FALSE(load_sig_file("cpp/tests/fixtures/sig_v2_roundtrip.sig", 1000, 20250501u, "BTCUSDT", s, err));
+    CHECK(err.find("date") != std::string::npos);
+}
+
+TEST_CASE("sig_stream: default max age is grid + latency; a value from before a gap is not fresh") {
+    constexpr std::int64_t lat = 1000;
+    constexpr std::int64_t max_age = sig_default_max_age_us(lat);
+    static_assert(max_age == 101'000);
+    // 100 ms grid, then a 5 s reconnect gap with no records, then the grid resumes.
+    const auto img = make_sig(2, {{0, 0.1f}, {100'000, 0.2f}, {5'100'000, 0.3f}});
+    SigStream s;
+    REQUIRE(s.load(img, lat, 20250601u, "ETHUSDT"));
+    s.advance_to(100'000 + lat);
+    CHECK(s.fresh(100'000 + lat, max_age));
+    // On a live grid the next record would arrive by 200'000 + lat; the old one stays fresh
+    // exactly up to feature_ts + max_age and is stale one microsecond later.
+    CHECK_FALSE(s.advance_to(100'000 + max_age));
+    CHECK(s.fresh(100'000 + max_age, max_age));
+    CHECK(s.stale(100'000 + max_age + 1, max_age));
+    // Inside the gap the pre-gap value is still the current value, but it is not fresh.
+    CHECK_FALSE(s.advance_to(3'000'000));
+    CHECK(s.value() == static_cast<double>(0.2f));
+    CHECK(s.stale(3'000'000, max_age));
+    // After the gap the first new record is fresh again once visible.
+    CHECK(s.stale(5'100'000 + lat - 1, max_age));  // still the pre-gap value
+    CHECK(s.advance_to(5'100'000 + lat));
+    CHECK(s.fresh(5'100'000 + lat, max_age));
+}
