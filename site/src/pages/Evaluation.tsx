@@ -52,17 +52,15 @@ export function Evaluation() {
           <FinalResults results={data} stage="development" />
         </section>
       )}
-      <section id="results" aria-labelledby="res-h">
-        <div className="dsec">
-          <h2 id="res-h">Test result {!tested && <span className="tag">Pending</span>}</h2>
-          <p>
-            {tested
-              ? 'Every test day was evaluated once, with frozen settings.'
-              : 'No test-day result exists yet. Each entry will appear with its interval and run ID.'}
-          </p>
-        </div>
-        <FinalResults results={data} stage="test" />
-      </section>
+      {tested && (
+        <section id="results" aria-labelledby="res-h">
+          <div className="dsec">
+            <h2 id="res-h">Test result</h2>
+            <p>Every test day was evaluated once, with frozen settings.</p>
+          </div>
+          <FinalResults results={data} stage="test" />
+        </section>
+      )}
       <section aria-labelledby="bs-h">
         <div className="dsec">
           <h2 id="bs-h">Neighbouring minutes are not independent</h2>
@@ -80,7 +78,7 @@ export function Evaluation() {
       <section aria-labelledby="pre-h">
         <div className="dsec">
           <h2 id="pre-h">What is fixed in advance</h2>
-          <p>Eight days is a small sample. A wide interval is a legitimate outcome and will be reported as one.</p>
+          <p>Eight days is a small sample. No performance result is claimed yet.</p>
         </div>
         <Table
           title="Protocol"
@@ -88,7 +86,7 @@ export function Evaluation() {
           rows={[
             ['Development days', 'The first four days of each symbol. They are never tested.'],
             ['Pre-registration', 'Days, grids and the primary configuration are frozen and hashed into every run.'],
-            ['Test ledger', 'Every simulation of a test day is logged, reruns included, and the count is published.'],
+            ['Test ledger', 'Every simulation of a test day is logged, reruns included.'],
             ['Baseline', 'Plain Avellaneda–Stoikov gets the same search over its own parameters on the same day.'],
           ]}
         />
