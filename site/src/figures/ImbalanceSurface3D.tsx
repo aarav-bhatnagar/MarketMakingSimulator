@@ -1,4 +1,6 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { CanvasTip, ViewControls } from '../components/FigureKit'
+import { pointInPoly, useOrbit, useTip, type Tip, type View } from '../lib/orbit'
 import { FONT, line, text, useCanvasFigure } from '../lib/canvas'
 import { prefersReducedMotion } from '../lib/motion'
 
@@ -33,9 +35,22 @@ const grid: GP[] = Array.from({ length: (NX + 1) * (NY + 1) }, () => ({ X: 0, Y:
 const cellOrder = new Int32Array(NX * NY)
 const cellDepth = new Float64Array(NX * NY)
 
-function drawSurface(ctx: CanvasRenderingContext2D, t: number, mRaw: number) {
+const cellPts = new Float64Array(8)
+
+function drawSurface(
+  ctx: CanvasRenderingContext2D,
+  t: number,
+  mRaw: number,
+  v: View,
+  hover: { x: number; y: number } | null,
+  offer: (t: Tip | null) => void,
+  slicePin: number | null,
+) {
+  const RRv = RR * v.zoom
+  const Ev = Math.max(0.12, E + v.pitch * 0.4)
+  const HHv = HH * v.zoom * (1 - 0.3 * v.pitch)
   const m = mRaw * mRaw * (3 - 2 * mRaw)
-  const a = -0.62 + 0.26 * Math.sin(t * 0.012)
+  const a = -0.62 + 0.26 * Math.sin(t * 0.012) + v.yaw
   const ca = Math.cos(a)
   const sa = Math.sin(a)
   const f = (x: number, s: number) => {
@@ -47,8 +62,8 @@ function drawSurface(ctx: CanvasRenderingContext2D, t: number, mRaw: number) {
   }
   const sOf = (Y: number) => 1 + (Y + 1) * 3.5
   const yOf = (s: number) => -1 + (2 * (s - 1)) / 7
-  const projX = (X: number, Y: number) => CX + (X * ca - Y * sa) * RR
-  const projY = (X: number, Y: number, z: number) => CY + (X * sa + Y * ca) * RR * E - z * HH
+  const projX = (X: number, Y: number) => CX + (X * ca - Y * sa) * RRv
+  const projY = (X: number, Y: number, z: number) => CY + (X * sa + Y * ca) * RRv * Ev - z * HHv
   const seg = (x1: number, y1: number, x2: number, y2: number) => {
     ctx.moveTo(x1, y1)
     ctx.lineTo(x2, y2)
@@ -74,7 +89,7 @@ function drawSurface(ctx: CanvasRenderingContext2D, t: number, mRaw: number) {
     }
   }
 
-  const sliceS = 4.5 - 3.5 * Math.cos(t * 0.021)
+  const sliceS = slicePin ?? 4.5 - 3.5 * Math.cos(t * 0.021)
   const sliceY = yOf(sliceS)
   const sliceRow = Math.min(NY - 1, Math.max(0, Math.floor(((sliceY + 1) / 2) * NY)))
 
@@ -126,7 +141,7 @@ function drawSurface(ctx: CanvasRenderingContext2D, t: number, mRaw: number) {
   const Ln = Math.hypot(Lx, Ly, Lz)
   const dxw = 2 / NX
   const dyw = 2 / NY
-  const zs = HH / RR
+  const zs = HHv / RRv
   const c4: GP[] = [grid[0], grid[0], grid[0], grid[0]]
   const contour = (lv: number) => {
     let first = true
@@ -155,6 +170,7 @@ function drawSurface(ctx: CanvasRenderingContext2D, t: number, mRaw: number) {
     return false
   }
 
+  let hit = -1
   for (let n = 0; n < cellOrder.length; n++) {
     const c = cellOrder[n]
     const iy = (c / NX) | 0
@@ -187,6 +203,17 @@ function drawSurface(ctx: CanvasRenderingContext2D, t: number, mRaw: number) {
     ctx.lineTo(p3.X, p3.Y)
     ctx.lineTo(p4.X, p4.Y)
     ctx.closePath()
+    if (hover) {
+      cellPts[0] = p1.X
+      cellPts[1] = p1.Y
+      cellPts[2] = p2.X
+      cellPts[3] = p2.Y
+      cellPts[4] = p3.X
+      cellPts[5] = p3.Y
+      cellPts[6] = p4.X
+      cellPts[7] = p4.Y
+      if (pointInPoly(hover.x, hover.y, cellPts)) hit = c
+    }
     ctx.fillStyle = fill
     ctx.fill()
     ctx.strokeStyle = fill
@@ -263,6 +290,25 @@ function drawSurface(ctx: CanvasRenderingContext2D, t: number, mRaw: number) {
       ctx.lineCap = 'butt'
     }
   }
+
+  if (hit >= 0 && hover) {
+    const iy = (hit / NX) | 0
+    const ix = hit - iy * NX
+    const obi = -1 + (2 * (ix + 0.5)) / NX
+    const spr = sOf(-1 + (2 * (iy + 0.5)) / NY)
+    const z = f(obi, spr)
+    offer({
+      key: 'c' + hit + ':' + z.toFixed(2),
+      x: hover.x,
+      y: hover.y,
+      title: z > 0.015 ? 'Expected rise' : z < -0.015 ? 'Expected fall' : 'No expected move',
+      lines: [
+        'OBI₁ ' + (obi >= 0 ? '+' : '−') + Math.abs(obi).toFixed(2) + ' · spread ' + spr.toFixed(1) + ' ticks',
+        'predicted Δmid ' + (z >= 0 ? '+' : '−') + Math.abs(z).toFixed(2) + ' (normalised)',
+        'illustrative hypothesis',
+      ],
+    })
+  } else offer(null)
 
   // floor ticks
   for (const v of [-1, -0.5, 0, 0.5, 1]) {
@@ -344,9 +390,12 @@ function drawSurface(ctx: CanvasRenderingContext2D, t: number, mRaw: number) {
 
 export default function ImbalanceSurface3D() {
   const [target, setTarget] = useState<0 | 1>(1)
-  const [still] = useState(() => prefersReducedMotion())
+  const [still, setStill] = useState(() => prefersReducedMotion())
+  const [pinS, setPinS] = useState<number | null>(null)
   const morph = useRef({ m: 1, last: 0 })
-  const { canvasRef } = useCanvasFigure({
+  const { tip, offer } = useTip()
+  const orbitRef = useRef<ReturnType<typeof useOrbit> | null>(null)
+  const { canvasRef, repaint } = useCanvasFigure({
     width: W,
     height: H,
     running: !still,
@@ -359,8 +408,13 @@ export default function ImbalanceSurface3D() {
         st.m = st.m < target ? Math.min(target, st.m + step) : Math.max(target, st.m - step)
       }
       st.last = ms
-      drawSurface(ctx, ms / TICK_MS, st.m)
+      const o = orbitRef.current
+      drawSurface(ctx, ms / TICK_MS, st.m, o ? o.view.current : { yaw: 0, pitch: 0, zoom: 1 }, o?.hover.current ?? null, offer, pinS)
     },
+  })
+  const orbit = useOrbit(canvasRef, { width: W, onChange: () => repaint(), yawRange: [-1.4, 1.4] })
+  useLayoutEffect(() => {
+    orbitRef.current = orbit
   })
   const on = target === 0
   const aria =
@@ -385,8 +439,45 @@ export default function ImbalanceSurface3D() {
           </button>
         </div>
       </div>
-      <div className="fig-scroll" tabIndex={0} role="region" aria-label="Figure 6 surface, scrolls horizontally">
-        <canvas ref={canvasRef} className="fig-canvas" style={{ aspectRatio: `${W} / ${H}` }} role="img" aria-label={aria} />
+      <div className="fig-stage">
+        <canvas
+          ref={canvasRef}
+          className="fig-canvas fig-orbit"
+          tabIndex={0}
+          style={{ aspectRatio: `${W} / ${H}` }}
+          role="img"
+          aria-roledescription="interactive 3-D chart"
+          aria-label={aria + ' Drag or use the arrow keys to rotate.'}
+        />
+        <CanvasTip tip={tip} width={W} height={H} />
+      </div>
+      <div className="ctl-row">
+        <label htmlFor="imb-spread" className="ctl-label">
+          SECTION AT SPREAD
+        </label>
+        <input
+          id="imb-spread"
+          className="range"
+          type="range"
+          min={1}
+          max={8}
+          step={0.5}
+          value={pinS ?? 1}
+          aria-valuetext={pinS === null ? 'sweeping automatically' : pinS + ' ticks'}
+          onChange={(e) => setPinS(Number(e.target.value))}
+        />
+        <output htmlFor="imb-spread" className="mono gb-val">
+          {pinS === null ? 'sweep' : pinS.toFixed(1) + ' ticks'}
+        </output>
+        <button type="button" className="btn btn-sq btn-sm" aria-pressed={pinS === null} onClick={() => setPinS(null)}>
+          Auto sweep
+        </button>
+        <button type="button" className="btn btn-ghost btn-sm" aria-pressed={still} onClick={() => setStill(!still)}>
+          {still ? 'Resume motion' : 'Pause motion'}
+        </button>
+      </div>
+      <div className="fig-controls">
+        <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover to read the prediction'} />
       </div>
       <div className="fig-foot">
         <div>

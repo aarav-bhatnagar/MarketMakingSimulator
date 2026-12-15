@@ -1,6 +1,11 @@
-import { useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { CanvasTip, ViewControls } from '../components/FigureKit'
+import { pointInPoly, useOrbit, useTip, type Tip, type View } from '../lib/orbit'
 import { FONT, line, polyPath, text, useCanvasFigure } from '../lib/canvas'
-import { prefersReducedMotion } from '../lib/motion'
+import { prefersReducedMotion, useReducedMotion } from '../lib/motion'
+
+/** SPEC §5 cancel-position model: where an L2 size decrease removes phantom volume. */
+export type CancelModel = 'front' | 'uniform' | 'back'
 
 // Port of QueueTowers3D.dc.html: an illustrative price-time-priority
 // simulation. Ten price levels as 3-D towers of resting orders; our order
@@ -41,6 +46,9 @@ interface SimState {
 const levelName = (i: number) => (i < 5 ? 'bid ' + (5 - i) : 'ask ' + (i - 4))
 
 class QueueSim {
+  cancelModel: CancelModel = 'uniform'
+  /** Random order flow on; off while the reader steps events by hand. */
+  auto = true
   loop = 0
   seed = 0
   nextId = 1
@@ -154,35 +162,65 @@ class QueueSim {
   }
 
   add() {
-    const i = this.pickLevel()
-    const q = this.S.L[i]
-    const s = this.ri(1, 7)
-    if (this.occupancy(q) + s > 42) return
-    q.push(this.newOrder(s))
-    this.pushLog('ADD', '#4A4D55', s + ' lots joins back, ' + levelName(i))
+    this.addAt(this.pickLevel())
+  }
+
+  /** Remove one resting exchange order at level i, placed by the cancel model. */
+  cancelAt(i: number): boolean {
+    const live = this.S.L[i].filter((o) => !o.out && o.size > 0 && !o.ours)
+    if (live.length < 2) return false
+    let o: Order
+    if (this.cancelModel === 'front') o = live[0]
+    else if (this.cancelModel === 'back') o = live[live.length - 1]
+    else {
+      // uniform: volume-weighted random over the queue (pro-rata in expectation)
+      let tot = 0
+      for (const x of live) tot += x.size
+      let r = this.rnd() * tot
+      o = live[live.length - 1]
+      for (const x of live) {
+        r -= x.size
+        if (r < 0) {
+          o = x
+          break
+        }
+      }
+    }
+    const s = o.size
+    o.out = true
+    o.size = 0
+    const where = this.cancelModel === 'front' ? 'from the front' : this.cancelModel === 'back' ? 'from the back' : 'at random'
+    this.pushLog('CANCEL', '#4A4D55', s + ' lots ' + where + ', ' + levelName(i))
+    return true
   }
 
   cancel() {
     const i = this.pickLevel()
+    if (this.liveTotal(this.S.L[i]) < 8) return
+    this.cancelAt(i)
+  }
+
+  addAt(i: number, s = this.ri(1, 7)): boolean {
     const q = this.S.L[i]
-    if (this.liveTotal(q) < 8) return
-    const cand: number[] = []
-    let first = true
-    for (let k = 0; k < q.length; k++) {
-      const o = q[k]
-      if (o.out || o.size <= 0) continue
-      if (first) {
-        first = false
-        continue
-      }
-      if (!o.ours) cand.push(k)
+    if (this.occupancy(q) + s > 42) return false
+    q.push(this.newOrder(s))
+    this.pushLog('ADD', '#4A4D55', s + ' lots joins back, ' + levelName(i))
+    return true
+  }
+
+  /** Lots resting ahead of our order at bid 1, or null once it has filled. */
+  ahead(): number | null {
+    let a = 0
+    for (const o of this.S.L[4]) {
+      if (o.ours) return o.filled ? null : a
+      if (!o.out && o.size > 0) a += o.size
     }
-    if (!cand.length) return
-    const o = q[cand[Math.floor(this.rnd() * cand.length)]]
-    const s = o.size
-    o.out = true
-    o.size = 0
-    this.pushLog('CANCEL', '#4A4D55', s + ' lots mid-queue, ' + levelName(i))
+    return null
+  }
+
+  /** Jump displayed sizes to their targets (reduced motion, manual steps). */
+  snap() {
+    for (const q of this.S.L) for (const o of q) o.ds = o.size
   }
 
   step() {
@@ -208,6 +246,7 @@ class QueueSim {
       if (S.filled > 34) this.reset()
       return
     }
+    if (!this.auto) return
     S.coolBid -= 1
     S.coolAsk -= 1
     if (S.coolBid <= 0) {
@@ -224,15 +263,22 @@ class QueueSim {
 
 type Pt = [number, number]
 
-function drawTowers(ctx: CanvasRenderingContext2D, sim: QueueSim, t: number) {
+function drawTowers(
+  ctx: CanvasRenderingContext2D,
+  sim: QueueSim,
+  t: number,
+  v: View,
+  hover: { x: number; y: number } | null,
+  offer: (t: Tip | null) => void,
+) {
   const S = sim.S
-  const a = -0.3 + 0.1 * Math.sin(t * 0.012)
+  const a = -0.3 + 0.1 * Math.sin(t * 0.012) + v.yaw
   const ca = Math.cos(a)
   const sa = Math.sin(a)
-  const SC = 72
+  const SC = 72 * v.zoom
   const CX = 552
-  const CY = 398
-  const K = 0.42
+  const CY = 398 - (v.zoom - 1) * 120
+  const K = Math.max(0.12, 0.42 + v.pitch * 0.45)
   const DC = 14
   const HL = 0.068
   const GZ = 0.024
@@ -300,6 +346,7 @@ function drawTowers(ctx: CanvasRenderingContext2D, sim: QueueSim, t: number) {
   let tagAnchor: Pt | null = null
   let ourOrder: Order | null = null
   const filledPhase = S.filled > 0
+  let hitTip: Tip | null = null
   for (const i of order) {
     const x = lx(i)
     const q = S.L[i]
@@ -308,7 +355,11 @@ function drawTowers(ctx: CanvasRenderingContext2D, sim: QueueSim, t: number) {
     const sat = bid ? 56 : 58
     const stroke = bid ? 'hsl(216,50%,30%)' : 'hsl(12,55%,30%)'
     let z0 = 0
+    let lotsAhead = 0
+    let pos = 0
     for (const o of q) {
+      const live = !o.out && o.size > 0
+      if (live) pos += 1
       const h = o.ds * HL
       if (h - GZ > 0.008) {
         const za = z0 + GZ
@@ -349,14 +400,32 @@ function drawTowers(ctx: CanvasRenderingContext2D, sim: QueueSim, t: number) {
           if (area(fc.v) < 0) poly(fc.v, fc.kind === 'back' ? fill.front : fill[fc.kind], s, w, da)
         }
         poly([c[4], c[5], c[6], c[7]], fill.top, s, w, da)
+        if (hover && live) {
+          const faces2 = [[c[4], c[5], c[6], c[7]], ...faces.map((f) => f.v)]
+          if (faces2.some((f) => pointInPoly(hover.x, hover.y, flat(f))))
+            hitTip = {
+              key: 'o' + o.id + ':' + lotsAhead + ':' + o.size,
+              x: hover.x,
+              y: hover.y,
+              title: (o.ours ? 'Our order' : 'Exchange order') + ' · ' + levelName(i),
+              lines: [
+                o.size + ' lots' + (o.ours && o.filled ? ', filled' : ''),
+                'position ' + pos + ' in the queue',
+                lotsAhead + ' lots ahead of it',
+              ],
+            }
+        }
         if (o.ours) {
           ourOrder = o
           tagAnchor = P(x + HW, -HW, (za + zb) / 2)
         }
       }
       z0 += h
+      if (live) lotsAhead += o.size
     }
   }
+
+  offer(hitTip)
 
   // level labels
   for (let i = 0; i < 10; i++) {
@@ -465,51 +534,171 @@ function drawTowers(ctx: CanvasRenderingContext2D, sim: QueueSim, t: number) {
   })
 }
 
+const MODELS: { k: CancelModel; label: string; note: string }[] = [
+  { k: 'front', label: 'front', note: 'optimistic' },
+  { k: 'uniform', label: 'uniform', note: 'default' },
+  { k: 'back', label: 'back', note: 'pessimistic' },
+]
+
 export default function QueueTowers3D() {
-  const [paused, setPaused] = useState(() => prefersReducedMotion())
-  // Reduced motion starts on a static, representative frame 40 steps in (as in
-  // the mockup). The simulation is a mutable object, so it lives in a ref and
-  // is created lazily on first paint (outside render).
+  const reduced = useReducedMotion()
+  // `auto` = random order flow. Reduced motion starts with it off, on a static,
+  // representative frame 40 steps in (as in the mockup).
+  const [auto, setAuto] = useState(() => !prefersReducedMotion())
+  const [settling, setSettling] = useState(false)
+  const [model, setModel] = useState<CancelModel>('uniform')
+  const [ahead, setAhead] = useState<number | null>(null)
+  const [change, setChange] = useState<string>(
+    'Pause the flow, then send one event at a time and watch the number of lots ahead of our order.',
+  )
   const [startTick] = useState(() => (prefersReducedMotion() ? 40 : 0))
   const simRef = useRef<QueueSim | null>(null)
   const getSim = () => (simRef.current ??= new QueueSim())
+  const lastAhead = useRef<number | null | undefined>(undefined)
+  const { tip, offer } = useTip()
+  const orbitRef = useRef<ReturnType<typeof useOrbit> | null>(null)
   const { canvasRef, timeRef, repaint } = useCanvasFigure({
     width: W,
     height: H,
-    running: !paused,
+    running: auto || (settling && !reduced),
     initialTime: startTick * TICK_MS,
     draw: (ctx, ms) => {
       const sim = getSim()
+      sim.auto = auto
       const target = Math.floor(ms / TICK_MS)
       // catch up at most a few steps per frame; the very first paint may need startTick steps
       let n = 0
       const cap = sim.tick === 0 ? Math.max(4, startTick) : 4
       while (sim.tick < target && n++ < cap) sim.step()
       if (sim.tick < target) sim.tick = target // after a long stall, don't fast-forward
-      drawTowers(ctx, sim, ms / TICK_MS)
+      const o = orbitRef.current
+      drawTowers(ctx, sim, ms / TICK_MS, o ? o.view.current : { yaw: 0, pitch: 0, zoom: 1 }, o?.hover.current ?? null, offer)
+      const a = sim.ahead()
+      if (a !== lastAhead.current) {
+        lastAhead.current = a
+        setAhead(a)
+      }
     },
   })
+  const orbit = useOrbit(canvasRef, { width: W, onChange: () => repaint(), yawRange: [-1.1, 1.1] })
+  useLayoutEffect(() => {
+    orbitRef.current = orbit
+  })
+
+  useEffect(() => {
+    if (!settling) return
+    const id = window.setTimeout(() => setSettling(false), 1400)
+    return () => window.clearTimeout(id)
+  }, [settling])
+
   const restart = () => {
     const sim = getSim()
     sim.reset()
     sim.tick = Math.floor(timeRef.current / TICK_MS)
+    if (reduced) sim.snap()
+    setChange('Restarted: our 3-lot order has just joined the back of the bid-1 queue.')
     repaint()
   }
+  const chooseModel = (k: CancelModel) => {
+    setModel(k)
+    getSim().cancelModel = k
+  }
+  const stepEvent = (kind: 'trade' | 'cancel' | 'add') => {
+    const sim = getSim()
+    sim.auto = false
+    setAuto(false)
+    if (sim.S.filled > 0) {
+      setChange('Our order has already filled. Press Restart to queue again.')
+      return
+    }
+    const before = sim.ahead() ?? 0
+    let ok = true
+    if (kind === 'trade') sim.trade(4)
+    else if (kind === 'cancel') ok = sim.cancelAt(4)
+    else ok = sim.addAt(4)
+    if (reduced) sim.snap()
+    const after = sim.ahead()
+    const d = after === null ? before : before - after
+    let msg: string
+    if (!ok) msg = kind === 'cancel' ? 'Too few orders left at bid 1 to cancel.' : 'Bid 1 is full in this drawing; try a trade.'
+    else if (after === null) msg = 'A market sell reached our order: FILLED. Everything ahead of us traded first.'
+    else if (kind === 'trade')
+      msg = `A market sell ate ${d} lots from the front of the queue: ${before} → ${after} lots ahead of us.`
+    else if (kind === 'add') msg = `A new order joined behind us. Nothing ahead changed: still ${after} lots ahead.`
+    else if (d > 0)
+      msg = `A cancel (${model} model) removed ${d} lots in front of us: ${before} → ${after} lots ahead.`
+    else msg = `A cancel (${model} model) came from behind us, so our place did not improve: still ${after} lots ahead.`
+    setChange(msg)
+    setSettling(true)
+    repaint()
+  }
+
   return (
     <div className="fig-towers">
-      <div className="fig-scroll" tabIndex={0} role="region" aria-label="Figure 3 animation, scrolls horizontally">
+      <div className="fig-stage">
         <canvas
           ref={canvasRef}
-          className="fig-canvas"
+          className="fig-canvas fig-orbit"
+          tabIndex={0}
           style={{ aspectRatio: `${W} / ${H}` }}
           role="img"
-          aria-label="Illustrative simulation of price-time priority in a matching engine. Ten price levels around the mid are drawn as three-dimensional towers, bids in blue on the left and asks in vermilion on the right. Each block is one resting order, its height proportional to size, with the front of the queue at the bottom. Market sells consume the best bid from the front, new orders join at the top, cancels remove blocks mid-queue, and our order, outlined in vermilion, moves forward until it is filled."
+          aria-roledescription="interactive 3-D chart"
+          aria-label="Illustrative simulation of price-time priority in a matching engine. Ten price levels around the mid are drawn as three-dimensional towers, bids in blue on the left and asks in vermilion on the right. Each block is one resting order, its height proportional to size, with the front of the queue at the bottom. Market sells consume the best bid from the front, new orders join at the top, cancels remove blocks, and our order, outlined in vermilion, moves forward until it is filled. Drag or use the arrow keys to rotate."
         />
+        <CanvasTip tip={tip} width={W} height={H} />
+      </div>
+      <div className="readouts" aria-live="polite">
+        <span>
+          Volume ahead of our order: <b>{ahead === null ? 'filled' : ahead + ' lots'}</b>
+        </span>
+        <span>
+          Cancel model: <b>{model}</b>
+        </span>
+        <span>
+          Order flow: <b>{auto ? 'random (playing)' : 'paused, step by hand'}</b>
+        </span>
+      </div>
+      <p className="change-line" aria-live="polite">
+        <span className="k">WHAT JUST HAPPENED</span>
+        {change}
+      </p>
+      <div className="ctl-row">
+        <span className="ctl-label">SEND ONE EVENT TO BID 1</span>
+        <div className="btn-row">
+          <button type="button" className="btn btn-sq" onClick={() => stepEvent('trade')}>
+            Market sell
+          </button>
+          <button type="button" className="btn btn-sq" onClick={() => stepEvent('cancel')}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-sq" onClick={() => stepEvent('add')}>
+            New order
+          </button>
+        </div>
+      </div>
+      <div className="ctl-row">
+        <span className="ctl-label" id="qt-model">
+          CANCEL MODEL (SPEC §5)
+        </span>
+        <div role="group" aria-labelledby="qt-model" className="seg-group">
+          {MODELS.map((m) => (
+            <button
+              key={m.k}
+              type="button"
+              className="btn btn-seg btn-sm"
+              aria-pressed={model === m.k}
+              onClick={() => chooseModel(m.k)}
+            >
+              {m.label} <span className="small">({m.note})</span>
+            </button>
+          ))}
+        </div>
       </div>
       <div className="fig-controls fig-controls-rule">
         <div className="fig-note">
           <span className="strong">Illustrative simulation of price-time priority.</span> Each block is one resting
-          order; height is proportional to size; the front of each queue is at the bottom.{' '}
+          order; height is proportional to size; the front of each queue is at the bottom. Hover a block for its place
+          in line.{' '}
           <span className="swatches">
             <span>
               <i className="sw" style={{ background: 'hsl(216,56%,57%)' }} />
@@ -526,13 +715,24 @@ export default function QueueTowers3D() {
           </span>
         </div>
         <div className="btn-row">
-          <button type="button" className="btn btn-ghost" onClick={() => setPaused(!paused)}>
-            {paused ? 'Play' : 'Pause'}
+          <button
+            type="button"
+            className="btn btn-ghost"
+            aria-pressed={!auto}
+            onClick={() => {
+              setAuto(!auto)
+              getSim().auto = !auto
+            }}
+          >
+            {auto ? 'Pause flow' : 'Play flow'}
           </button>
           <button type="button" className="btn btn-ghost" onClick={restart}>
             Restart
           </button>
         </div>
+      </div>
+      <div className="fig-controls">
+        <ViewControls moved={orbit.moved} onReset={orbit.reset} />
       </div>
     </div>
   )

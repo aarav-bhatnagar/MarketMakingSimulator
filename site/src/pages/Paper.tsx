@@ -1,7 +1,8 @@
 import { lazy, useEffect, useState } from 'react'
 import { Figure, LazyFigure } from '../components/Figure'
 import { Nav, type TocItem } from '../components/Nav'
-import { Equation, Margin, NotebookEntry, Pending, SideNote, Table } from '../components/Prose'
+import { Term } from '../components/Glossary'
+import { Equation, ForPractitioners, LeadIn, Margin, NotebookEntry, Pending, SideNote, Table } from '../components/Prose'
 import { KNOWN } from '../data/known'
 import { DATASET_SCHEMA_VERSION, type Dataset } from '../data/types'
 import Surface3D from '../figures/Surface3D'
@@ -172,13 +173,15 @@ export default function Paper() {
               ABSTRACT
             </h2>
             <p className="m0">
-              The classic Avellaneda–Stoikov market maker assumes the mid-price is unpredictable, so it keeps quoting
-              into moves the order book could have anticipated. We ask whether a gradient-boosted forecast of the next
-              second, learned from order-book imbalance, order flow and trade flow, reduces that adverse selection
-              enough to raise risk-adjusted profit <em>after</em> latency, queue position and fees. To answer it
+              The classic Avellaneda–Stoikov market maker assumes the <Term k="mid">mid-price</Term> is unpredictable, so it keeps
+              quoting into moves the <Term k="book">order book</Term> could have anticipated. We ask whether a{' '}
+              <Term k="gbm">gradient-boosted</Term> forecast of the next second, learned from{' '}
+              <Term k="obi">order-book imbalance</Term>, order flow and trade flow, reduces that{' '}
+              <Term k="adverse">adverse selection</Term> enough to raise risk-adjusted profit <em>after</em>{' '}
+              <Term k="latency">latency</Term>, <Term k="queue">queue position</Term> and fees. To answer it
               honestly we built an event-driven C++ simulator that replays real Binance BTC and ETH order books tick by
-              tick, places our quotes in reconstructed FIFO queues, and evaluates every strategy walk-forward, with each
-              test day traded exactly once.
+              tick, places our quotes in reconstructed FIFO queues, and evaluates every strategy <Term k="walkforward">walk-forward</Term>,
+              with each test day traded exactly once.
             </p>
           </div>
           <aside className="keyresults" aria-labelledby="kr-h">
@@ -223,6 +226,13 @@ export default function Paper() {
         <Figure
           n={1}
           pad={[8, 48]}
+          howTo={
+            <>
+              Across is price, with buyers (blue) on the left and sellers (vermilion) on the right; height is how much is
+              waiting at each price; the surface recedes back in time. Drag to turn it and hover to read a point.
+            </>
+          }
+          takeaway={<>Liquidity piles up near the mid and the valley between the two sides is the spread a market maker tries to earn.</>}
           caption={
             <>
               Depth of the limit order book as a surface: price across, time receding, resting size as height. Bids in
@@ -261,10 +271,18 @@ export default function Paper() {
           <article className="col-main">
             <div className="kicker-mono">§1</div>
             <h2 id="s1-h">Why market makers get picked off</h2>
+            <LeadIn>
+              A market maker is like a shop that always offers to buy slightly cheaper and sell slightly dearer than the
+              going price, and keeps the difference. It has two worries: being stuck with stock whose price then falls,
+              and trading mostly with customers who know something it does not. This project asks whether a
+              one-second forecast can help the shop step aside from the second kind of customer.
+            </LeadIn>
             <p>
-              A market maker earns the spread by standing ready on both sides of the book. Its two enemies are
-              inventory, a position that drifts against it, and adverse selection: being filled precisely{' '}
-              <em>because</em> someone better informed knows the price is about to move.
+              A market maker earns the <Term k="spread">spread</Term> by standing ready on both sides of the{' '}
+              <Term k="book">book</Term>, posting a <Term k="bidask">bid and an ask</Term>. Its two enemies are{' '}
+              <Term k="inventory">inventory</Term>, a position that drifts against it, and{' '}
+              <Term k="adverse">adverse selection</Term>: being filled precisely <em>because</em> someone better
+              informed knows the price is about to move.
             </p>
             <p>
               Avellaneda and Stoikov solved the first problem elegantly. They quote around a reservation price that
@@ -285,6 +303,29 @@ export default function Paper() {
               short-horizon forecast ŝ, added as one extra term, moves the quote that is about to be run over out of the
               way. Setting α = 0 recovers the original model exactly, so the comparison between the two is clean.
             </p>
+            <ForPractitioners title="The two strategies, exactly as implemented (SPEC §6)">
+              <ul>
+                <li>
+                  Rolling-horizon AS on the mid s with inventory q in lots: r = s − qγσ²τ, δ = γσ²τ + (2/γ)ln(1 + γ/k),
+                  quotes r ± δ/2 rounded to ticks and never crossing the touch. σ is an EWMA of mid returns.
+                </li>
+                <li>
+                  k is calibrated per day from the <em>market's</em> trade prints' distance to mid, λ(δ) = A·e<sup>−kδ</sup>,
+                  fitted on that day's first 30 minutes only; that warm-up is never scored, and no trading is needed to
+                  fit it.
+                </li>
+                <li>
+                  AS + ML: r′ = r + αŝs, with ŝ the latest <em>visible</em> forecast (applied no earlier than its
+                  timestamp plus a 1 ms model latency). α = 0 nests AS exactly. A spread skew β|ŝ| is an ablation, not
+                  the primary arm.
+                </li>
+                <li>
+                  Hard inventory limit |q| ≤ q<sub>max</sub> withdraws the quote that would add exposure. Inventory left
+                  at the close pays the taker fee <em>plus</em> the cost of walking the replayed book, booked inside the
+                  last 1-minute return so it enters the Sharpe series (A1-S9).
+                </li>
+              </ul>
+            </ForPractitioners>
           </article>
           <Margin>
             <SideNote title="Note 1.">
@@ -344,9 +385,14 @@ export default function Paper() {
             <article className="col-main">
               <div className="kicker-mono">§2</div>
               <h2 id="s2-h">Data</h2>
+              <LeadIn>
+                Think of the data as a flight recorder for the market: every change to the waiting buy and sell orders
+                for Bitcoin and Ether, and every trade, on 24 separate days. Replaying it exactly lets us see what our
+                strategy would have run into, moment by moment.
+              </LeadIn>
               <p>
                 The study uses the free full-resolution samples published by Tardis.dev for Binance USDT-M perpetual
-                futures: BTCUSDT and ETHUSDT on the first day of each month from December 2024 to November 2025, 24
+                futures (prices move in <Term k="tick">ticks</Term>): BTCUSDT and ETHUSDT on the first day of each month from December 2024 to November 2025, 24
                 symbol-days in all. Each day is every incremental order-book update and every trade, timestamped both by
                 the exchange and on receipt.
               </p>
@@ -362,6 +408,29 @@ export default function Paper() {
                 months and is tested on a later one, so regime change between months is part of what we measure rather
                 than something to smooth over.
               </p>
+              <ForPractitioners title="Data hygiene and what has been verified">
+                <ul>
+                  <li>
+                    Two clocks per event: exchange time and local receipt time. Features and decisions use receipt time;
+                    our orders meet the market on exchange time (see §3).
+                  </li>
+                  <li>
+                    The L2 book matches a <span className="mono-inline">std::map</span> reference at every one of{' '}
+                    {KNOWN.l2Validation.batchEnds} batch ends on all {KNOWN.l2Validation.days} days:{' '}
+                    {KNOWN.l2Validation.mismatches} mismatches (PROJECT.md §6.1).
+                  </li>
+                  <li>
+                    Reconnect gaps (A1-S4) run from the last ordinary book row before a mid-day snapshot to the end of
+                    that snapshot block. Inside a gap our orders are cancelled, nothing fills and no features are
+                    sampled; feature windows are reset at every snapshot block, and gap time per day is reported.
+                  </li>
+                  <li>
+                    The C++ feature engine is bit-identical to an independent Python reference on a real hour (all 25
+                    columns, max abs difference 0), and a perturbation test confirms that changing future events never
+                    changes past rows (PROJECT.md, M6).
+                  </li>
+                </ul>
+              </ForPractitioners>
             </article>
             <Margin>
               <SideNote title="Note 3.">
@@ -377,6 +446,18 @@ export default function Paper() {
           <Figure
             n={2}
             pad={[36, 24]}
+            howTo={
+              <>
+                One bar per symbol-day, height = events that day. Hover a bar for that day's real statistics, click (or
+                use Previous / Next day) to pin it, and drag to turn the view.
+              </>
+            }
+            takeaway={
+              <>
+                {L(st?.eventsB)} billion events, but only 12 days per symbol, one per month: a lot of data for the
+                engine, a small sample for the statistics.
+              </>
+            }
             caption={
               <>
                 Dataset size for each symbol-day, from the converter's statistics files: events per day (book updates
@@ -422,18 +503,23 @@ export default function Paper() {
             <article className="col-main">
               <div className="kicker-mono">§3</div>
               <h2 id="s3-h">The matching engine</h2>
+              <LeadIn>
+                When many people want to buy at the same price, the exchange serves them in order of arrival, like a
+                queue at a counter. A realistic test must put our order at the back of that queue and fill it only once
+                everyone ahead has been served or has walked away.
+              </LeadIn>
               <p>
                 A backtest that fills a quote whenever the price touches it is optimistic: in a real book the quote waits
                 behind everyone who arrived first at that price. We therefore simulate the queue itself. The engine
-                enforces price-time priority, and exchange liquidity from the L2 feed is rebuilt as phantom L3 orders
+                enforces price-time <Term k="queue">priority</Term>, and exchange liquidity from the L2 feed is rebuilt as phantom L3 orders
                 that sit in FIFO queues alongside our own.
               </p>
               <p>
                 Our order joins the <em>back</em> of its queue. Trades consume each queue from the front. When the feed
                 shows that size has left a level without a trade, the engine removes phantom orders according to a
                 cancel-position model, uniform over the queue by default, so a quote moves forward both through fills
-                ahead of it and through cancellations. Orders and cancels from the strategy reach the engine after a 5 ms
-                delay with jitter.
+                ahead of it and through cancellations. Orders and cancels from the strategy reach the engine after a 5 ms{' '}
+                <Term k="latency">delay</Term> with jitter.
               </p>
               <p className="m0">
                 The data structures follow from the workload: a dense price ladder indexed by tick, intrusive FIFO lists
@@ -442,6 +528,46 @@ export default function Paper() {
                 <span className="mono-inline">std::map</span> and <span className="mono-inline">std::list</span> serves
                 as the baseline (v0) against which the engine is checked and timed.
               </p>
+              <ForPractitioners title="Execution rules from the backtest audit (SPEC §5, A1)">
+                <ul>
+                  <li>
+                    <b>Exchange-time matching (A1-B1).</b> An order decided at local time t arrives at t + latency on
+                    the exchange clock. A market event can fill it only if its exchange timestamp is at or after that
+                    arrival; a cancel takes effect only from its own arrival, so a &ldquo;cancelled&rdquo; order can
+                    still be hit in the meantime. Fills are reported at the filling event's receipt time.
+                  </li>
+                  <li>
+                    <b>Post-only (A1-S3).</b> Quotes are Binance GTX: an order that would cross at arrival is rejected
+                    and counted, never given maker treatment.
+                  </li>
+                  <li>
+                    <b>Size increases (A1-B3).</b> Depth diffs arrive batched; if our order arrived inside a batch
+                    window, a time-weighted share of the added volume goes ahead of us. A pessimistic option puts all of
+                    it ahead, and the share of fills that depends on this split is reported.
+                  </li>
+                  <li>
+                    <b>Size decreases: the cancel-position model (A1-S1).</b> <code>uniform</code> (default,
+                    volume-weighted and seeded, pro-rata in expectation), <code>front</code> (optimistic) and{' '}
+                    <code>back</code> (pessimistic). Unit test: 10 lots ahead, us, 10 behind; a decrease of 5 leaves 5
+                    ahead under front and 10 under back. Figure 3 lets you try all three.
+                  </li>
+                  <li>
+                    <b>Trade/depth reconciliation (A1-B2).</b> A depth update already includes trades up to its exchange
+                    time. A trade that the book has already reflected is re-attributed from cancel to front-of-queue
+                    consumption, so volume is never counted twice and never moves us forward twice.
+                  </li>
+                  <li>
+                    <b>Crossing without a print (A1-S2)</b> fills us as maker for min(our size, crossing size), and the
+                    share of such fills is reported. Order size is capped at 5% of the median touch size, and we never
+                    move the replayed book: no market impact beyond queue displacement, a stated limitation.
+                  </li>
+                  <li>
+                    <b>Random numbers (A1-S10)</b> come from separate streams keyed on (seed, day, side, price, event),
+                    so both arms see the same cancel draw for the same market event; ΔSharpe is reported over at least
+                    five simulation seeds.
+                  </li>
+                </ul>
+              </ForPractitioners>
             </article>
             <Margin>
               <SideNote title="Note 4.">
@@ -462,6 +588,19 @@ export default function Paper() {
           </div>
           <Figure
             n={3}
+            howTo={
+              <>
+                Each block is one waiting order and the bottom of a tower is the front of its queue. Pause the flow and
+                send one event at a time: a market sell eats from the bottom; a cancel removes an order wherever the
+                chosen cancel model says. Watch the &ldquo;volume ahead&rdquo; number.
+              </>
+            }
+            takeaway={
+              <>
+                Our fill depends on everyone ahead of us, and the cancel model decides how fast we move up. That is
+                why every result will be re-run under the optimistic and pessimistic models.
+              </>
+            }
             caption={
               <>
                 Illustrative simulation of price-time priority. Each block is a resting order. Our order (outlined)
@@ -482,6 +621,11 @@ export default function Paper() {
             <article className="col-main">
               <div className="kicker-mono">§4</div>
               <h2 id="s4-h">The quote</h2>
+              <LeadIn>
+                The quoting rule sets two prices: where we offer to buy and where we offer to sell. If we already own
+                too much, we lower both, so that selling becomes easier and buying harder. The forecast adds one more
+                nudge, towards where the price is expected to go.
+              </LeadIn>
               <p>
                 Both strategies share one quoting rule. The Avellaneda–Stoikov reservation price leans away from
                 inventory: holding a long position <span className="mono-inline">q &gt; 0</span> pulls r below the mid,
@@ -499,6 +643,24 @@ export default function Paper() {
                 rising market would have taken is moved out of the way. The spread is unchanged, which isolates the
                 effect of the forecast from any change in how much the strategy charges for liquidity.
               </p>
+              <ForPractitioners title="Quoting details that decide whether an edge survives">
+                <ul>
+                  <li>
+                    Quotes are rounded to the tick grid and never cross the touch; they are post-only{' '}
+                    <Term k="maker">maker</Term> orders. Fees: maker 2.0 <Term k="bp">bp</Term>, taker 5.0 bp, with
+                    sensitivity runs at maker 0 and −0.5 bp.
+                  </li>
+                  <li>
+                    Requoting happens when the target moves at least <code>requote_ticks</code> or the quote is older
+                    than <code>max_quote_age_ms</code>. Each requote forfeits queue position, so a jittery forecast pays
+                    for itself in lost priority.
+                  </li>
+                  <li>
+                    γ and <code>requote_ticks</code> are tuned for both arms on the validation day; α is the only extra
+                    parameter AS + ML gets, and the grid nests AS at α = 0.
+                  </li>
+                </ul>
+              </ForPractitioners>
             </article>
             <Margin>
               <SideNote title="Note 5.">
@@ -513,6 +675,14 @@ export default function Paper() {
           </div>
           <Figure
             n={4}
+            howTo={
+              <>
+                The dotted line is the mid s, dashed is the AS reservation price r, solid is r′ after the forecast, and
+                the blue and vermilion lines are our bid and ask. Move a slider and read the &ldquo;what just
+                changed&rdquo; line.
+              </>
+            }
+            takeaway={<>With α = 0 this is exactly Avellaneda–Stoikov; the forecast moves the centre of the quotes, never their width.</>}
             caption={
               <>
                 Interactive explainer: the inventory skew moves the Avellaneda–Stoikov reservation price r, and the
@@ -533,9 +703,14 @@ export default function Paper() {
             <article className="col-main">
               <div className="kicker-mono">§5</div>
               <h2 id="s5-h">Learning the signal</h2>
+              <LeadIn>
+                We want a quick guess about whether the price will tick up or down in the next second. The best clue is
+                often the queue itself: when far more people are waiting to buy than to sell, the price tends to rise. A
+                machine-learning model combines many clues like that one.
+              </LeadIn>
               <p>
                 The forecast target is the mid-price log-return over the next second. The features describe the state of
-                the book and the flow into it: order-book imbalance over the top 1, 3, 5 and 10 levels, the gap between
+                the book and the flow into it: <Term k="obi">order-book imbalance</Term> over the top 1, 3, 5 and 10 levels, the gap between
                 microprice and mid, order-flow imbalance in the sense of Cont, Kukanov and Stoikov over 100 ms, 1 s and 5
                 s, trade-flow imbalance over 1 s, 5 s and 30 s, the spread, realised volatility, recent returns and time
                 of day.
@@ -549,7 +724,7 @@ export default function Paper() {
                 ]}
               />
               <p>
-                The model is LightGBM, a gradient-boosted ensemble of shallow trees. Each new tree is fitted to the
+                The model is <Term k="gbm">LightGBM</Term>, a gradient-boosted ensemble of shallow trees. Each new tree is fitted to the
                 errors the ensemble still makes, which suits a target where most of the signal lives in a few nonlinear
                 thresholds and interactions. The number of trees is chosen on held-out data, because training error keeps
                 falling long after the forecast has stopped improving.
@@ -558,6 +733,34 @@ export default function Paper() {
                 Every feature is computed by the same C++ code during training and during the backtest. There is no
                 second implementation that could drift out of step with the first.
               </p>
+              <ForPractitioners title="Features, labels and the anti-lookahead rules (SPEC §6.1, §6.2, §7)">
+                <ul>
+                  <li>
+                    <b>Sampling instant (A1-S5).</b> The row at grid time T (100 ms) is the state after every event
+                    received at or before T and none after. The perturbation test changes a book row and a trade at T
+                    + 1 µs and at exactly T; past rows must not move.
+                  </li>
+                  <li>
+                    OFI is the Cont–Kukanov–Stoikov L1 measure evaluated at book batch ends and divided by mean L1 depth,
+                    so it is scale-free across symbols. Windows are exact integer buckets; all windowed state resets at
+                    every snapshot block.
+                  </li>
+                  <li>
+                    <b>Labels</b> are the forward mid log-return over h = 1 s (5 s also evaluated), built in Python from
+                    the mid at t + h. Labels that cross the day end or a reconnect gap are dropped. Overlapping labels
+                    (10× at 1 s) mean IC standard errors use HAC or block methods (A1-N1).
+                  </li>
+                  <li>
+                    <b>One model per fold (A1-S7).</b> LightGBM hyperparameters are fixed once on the dev days; per fold,
+                    only early stopping and the α/γ/requote grid use the validation day, and the model that tuned α is
+                    exactly the one traded. Training is seeded and deterministic.
+                  </li>
+                  <li>
+                    The simulator never applies a prediction before its timestamp plus the model latency (1 ms default,
+                    swept).
+                  </li>
+                </ul>
+              </ForPractitioners>
             </article>
             <Margin>
               <SideNote title="Note 6.">
@@ -574,6 +777,14 @@ export default function Paper() {
           <Figure
             n={5}
             pad={[36, 24]}
+            howTo={
+              <>
+                Left: grey dots are data and the blue step line is the model's current guess. Top right: the newest
+                tree. Bottom right: error on the training data and on fresh data. Step through the trees, or drag on
+                the loss chart.
+              </>
+            }
+            takeaway={<>More trees always fit the training data better; only held-out data can say when to stop.</>}
             caption={
               <>
                 Illustrative: gradient boosting on 120 synthetic points (next-second return against top-of-book
@@ -590,6 +801,13 @@ export default function Paper() {
           <Figure
             n={6}
             pad={[24, 64]}
+            howTo={
+              <>
+                Height and colour are the predicted move (blue up, vermilion down) for each imbalance and spread. Hover
+                to read a point, drag to turn, and use the slider to fix the cross-section shown in the inset.
+              </>
+            }
+            takeaway={<>The hypothesis to test: imbalance should predict most when the spread is one tick. This is illustrative until M7.</>}
             caption={
               <>
                 Illustrative partial-dependence surface showing the shape we expect: predicted next-second mid move
@@ -610,16 +828,22 @@ export default function Paper() {
             <article className="col-main">
               <div className="kicker-mono">§6</div>
               <h2 id="s6-h">Evaluation</h2>
+              <LeadIn>
+                To test fairly, we relive time in order. The strategy is built and tuned only on earlier days, then
+                trades the next day exactly once, with no do-overs. Then we ask how sure we can be, by reshuffling the
+                results thousands of times and seeing how much the answer moves.
+              </LeadIn>
               <p>
-                The evaluation is walk-forward over days. For test day d<sub>i</sub>, the model trains on days d
+                The evaluation is <Term k="walkforward">walk-forward</Term> over days, and every reported number is{' '}
+                <Term k="oos">out-of-sample</Term>. For test day d<sub>i</sub>, the model trains on days d
                 <sub>1</sub> to d<sub>i−2</sub>, hyperparameters and α are tuned on d<sub>i−1</sub>, and d<sub>i</sub>{' '}
                 is traded exactly once with the settings frozen. The Avellaneda–Stoikov baseline gets the same tuning
                 budget on the same validation day, so any difference comes from the forecast and not from extra search.
               </p>
               <p>
-                Performance is the Sharpe ratio of one-minute net PnL, after fees and the exit cost of any end-of-day
+                Performance is the <Term k="sharpe">Sharpe ratio</Term> of one-minute net PnL, after fees and the exit cost of any end-of-day
                 position, annualised by √525,600. One-minute PnL is autocorrelated, so a naive standard error would be
-                too narrow. We use the stationary block bootstrap of Politis and Romano, with 10,000 resamples and the
+                too narrow. We use the stationary block <Term k="bootstrap">bootstrap</Term> of Politis and Romano, with 10,000 resamples and the
                 block length chosen by the Politis–White rule. Blocks never cross a day boundary.
               </p>
               <p className="m0">
@@ -627,6 +851,38 @@ export default function Paper() {
                 The quantity of interest is the interval on ΔSharpe, and the paired design keeps market-wide noise from
                 widening it.
               </p>
+              <ForPractitioners title="Pre-registration, the tuning objective and the statistics (SPEC §7.1, §8)">
+                <ul>
+                  <li>
+                    <b>Dev days and pre-registration (A1-B4, A1-B5).</b> Days d1–d4 of each symbol are never tested; all
+                    development (fill debugging, features, h, grids, order size, latency) happens there. Before the first
+                    test run, <code>configs/prereg.json</code> is frozen and its hash written into every run directory.
+                    Every test-day simulation, re-runs included, is appended to a test ledger whose count is published.
+                  </li>
+                  <li>
+                    <b>One primary comparison.</b> h = 1 s, full features, LightGBM, no spread skew, base fees, 5 ms
+                    latency. Every ablation is secondary: Holm-adjusted, or reported without significance language.
+                  </li>
+                  <li>
+                    <b>Fill-floor objective (A1-B6).</b> Validation selects on mean net PnL per minute subject to a
+                    minimum fill count, not on Sharpe, because a strategy with negative edge can raise its Sharpe by
+                    trading less. Two controls are always reported: a flat arm and a fill-matched AS arm widened until
+                    its fill count equals the ML arm's. PnL is decomposed into spread capture, adverse selection, fees,
+                    inventory PnL and exit cost.
+                  </li>
+                  <li>
+                    <b>Studentized paired bootstrap.</b> The primary ΔSharpe interval is a studentized block bootstrap
+                    (Ledoit &amp; Wolf 2008) on the paired minute series, block length by Politis–White on ΔPnL and then
+                    frozen. Percentile and BCa intervals for each arm; the jackknife uses blocks or days, never single
+                    minutes.
+                  </li>
+                  <li>
+                    <b>Day-level checks are mandatory:</b> a Wilcoxon signed-rank test and a day-cluster bootstrap on
+                    daily ΔPnL. Test days are d5–d12, 8 per symbol; BTC and ETH on the same date are not independent,
+                    so the pooled bootstrap resamples calendar days jointly (A1-S8).
+                  </li>
+                </ul>
+              </ForPractitioners>
             </article>
             <Margin>
               <SideNote title="Note 7.">
@@ -635,7 +891,7 @@ export default function Paper() {
                 <i>Econometric Reviews</i> 23(1).
               </SideNote>
               <SideNote title="What could go wrong." tone="risk">
-                Twelve test days per symbol is a small sample. A wide interval is a legitimate outcome, and it will be
+                Eight test days per symbol (d5–d12) is a small sample. A wide interval is a legitimate outcome, and it will be
                 reported as one rather than tuned away.
               </SideNote>
             </Margin>
@@ -643,6 +899,14 @@ export default function Paper() {
           <Figure
             n={7}
             pad={[36, 24]}
+            howTo={
+              <>
+                Columns are days, rows are folds. Blue days train the model, the hatched day tunes it, the red day is
+                traded once. Hover a fold to preview it, click to select it, and note the dashed box: d1–d4 are
+                development days that are never tested.
+              </>
+            }
+            takeaway={<>No fold ever sees its test day, or anything after it, before trading it.</>}
             caption={
               <>
                 Walk-forward protocol, run separately for each symbol. Each fold trains on all days up to two before the
@@ -658,6 +922,19 @@ export default function Paper() {
           <Figure
             n={8}
             pad={[24, 64]}
+            howTo={
+              <>
+                Top: one minute of profit or loss per bar. Random runs of consecutive minutes are copied into a new,
+                reshuffled series below; each copy gives one dot on the right. Change the block length and compare the
+                interval width.
+              </>
+            }
+            takeaway={
+              <>
+                Minutes that resemble their neighbours carry less information than they appear to. Short blocks hide
+                that and give intervals that are too narrow.
+              </>
+            }
             caption={
               <>
                 Illustrative: a stationary block bootstrap on 240 synthetic, autocorrelated one-minute PnL values. Blocks
@@ -680,6 +957,10 @@ export default function Paper() {
               <h2 id="s7-h">
                 Results <span className="tag-pending-h">PENDING</span>
               </h2>
+              <LeadIn>
+                This is where the answer goes. It is blank on purpose: numbers appear only after every test day has been
+                traded once, and they will be reported whether or not the forecast helps.
+              </LeadIn>
               <p>
                 No results are reported yet. They arrive at milestone M8, once every test day has been traded once under
                 the protocol above. Until then the key-results box at the top of this paper stays empty, by design.

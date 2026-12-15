@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
+import { CanvasTip } from '../components/FigureKit'
 import { FONT, line, text, useCanvasFigure } from '../lib/canvas'
+import type { Tip } from '../lib/orbit'
 import { prefersReducedMotion, useInView, useTicker } from '../lib/motion'
 
 // Port of BoostingAnimation.dc.html: gradient boosting with depth-2 trees on
@@ -477,17 +479,60 @@ export default function BoostingAnimation() {
   useTicker(s.playing && inView, 80, onTick)
   const { canvasRef } = useCanvasFigure({ width: W, height: H, running: false, draw: (ctx) => drawBoost(ctx, D, s) })
   const m = Math.max(1, Math.min(R, s.m))
+  const [tip, setTip] = useState<Tip | null>(null)
+  const go = (v: number) => {
+    const n = Math.max(1, Math.min(R, v))
+    setS({ m: n, k: ticksFor(n), hold: 0, playing: false })
+  }
+  // Panel C (loss) spans x 664..1000 for 0..60 trees, y 290..400.
+  const roundAt = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const k = W / r.width
+    const x = (e.clientX - r.left) * k
+    const y = (e.clientY - r.top) * k
+    if (x < 650 || x > 1012 || y < 276 || y > 426) return null
+    return Math.max(1, Math.min(R, Math.round(((x - 664) / 336) * R)))
+  }
+  const onMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const n = roundAt(e)
+    if (n === null) {
+      setTip(null)
+      return
+    }
+    if (e.buttons & 1) go(n)
+    setTip({
+      key: 'r' + n,
+      x: 664 + (n / R) * 336,
+      y: 300,
+      title: n + (n === 1 ? ' tree' : ' trees'),
+      lines: [
+        'train MSE ' + D.Ltr[n].toFixed(3),
+        'held-out MSE ' + D.Lva[n].toFixed(3),
+        n === D.bestR ? 'best held-out: stop here' : n > D.bestR ? 'past the best: overfitting' : 'still improving',
+      ],
+    })
+  }
 
   return (
     <div className="fig-boost" ref={root}>
-      <div className="fig-scroll" tabIndex={0} role="region" aria-label="Figure 5 animation, scrolls horizontally">
+      <div className="fig-stage">
         <canvas
           ref={canvasRef}
-          className="fig-canvas"
-          style={{ aspectRatio: `${W} / ${H}` }}
+          className="fig-canvas fig-hit"
+          style={{ aspectRatio: `${W} / ${H}`, touchAction: 'pan-y' }}
+          onPointerDown={(e) => {
+            const n = roundAt(e)
+            if (n !== null) {
+              e.currentTarget.setPointerCapture(e.pointerId)
+              go(n)
+            }
+          }}
+          onPointerMove={onMove}
+          onPointerLeave={() => setTip(null)}
           role="img"
-          aria-label={`Illustrative animation of gradient boosting on synthetic data. Left: 120 noisy points of next-second return against top-of-book imbalance, with a step-function prediction that improves as depth-2 trees are added. Top right: the newest tree, fitted to the current residuals. Bottom right: training and held-out squared error by number of trees. Currently ${m} of 60 trees.`}
+          aria-label={`Illustrative animation of gradient boosting on synthetic data. Left: 120 noisy points of next-second return against top-of-book imbalance, with a step-function prediction that improves as depth-2 trees are added. Top right: the newest tree, fitted to the current residuals. Bottom right: training and held-out squared error by number of trees. Currently ${m} of 60 trees; train error ${D.Ltr[m].toFixed(3)}, held-out error ${D.Lva[m].toFixed(3)}.`}
         />
+        <CanvasTip tip={tip} width={W} height={H} />
       </div>
       <div className="fig-controls fig-controls-rule gb-controls">
         <button
@@ -527,9 +572,27 @@ export default function BoostingAnimation() {
         <output htmlFor="gb-trees" className="mono gb-val">
           {m} / 60
         </output>
+        <div className="btn-row">
+          <button type="button" className="btn btn-sq btn-num" aria-label="Previous tree" onClick={() => go(m - 1)}>
+            ◀
+          </button>
+          <button type="button" className="btn btn-sq btn-num" aria-label="Next tree" onClick={() => go(m + 1)}>
+            ▶
+          </button>
+          <button type="button" className="btn btn-sq" aria-pressed={m === D.bestR} onClick={() => go(D.bestR)}>
+            Best held-out ({D.bestR})
+          </button>
+        </div>
       </div>
       <div className="fig-note fig-note-pad">
-        Each tree fits what the previous trees got wrong. Illustrative data: 120 synthetic points, depth-2 trees,
+        <span aria-live="polite">
+          {m < D.bestR
+            ? `Tree ${m}: both errors are still falling; the ensemble is learning the S-shape.`
+            : m === D.bestR
+              ? `Tree ${m}: held-out error is at its lowest. Early stopping would keep exactly this many trees.`
+              : `Tree ${m}: training error keeps falling but held-out error has stopped improving: the newest trees fit noise.`}
+        </span>{' '}
+        Click or drag on the loss chart (C) to scrub. Each tree fits what the previous trees got wrong. Illustrative data: 120 synthetic points, depth-2 trees,
         learning rate 0.15; held-out curve uses 120 fresh points from the same process.
       </div>
     </div>

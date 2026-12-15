@@ -53,6 +53,25 @@ function targets(st: Params) {
 type Targets = ReturnType<typeof targets>
 const toDisp = (tg: Targets): Disp => ({ r: tg.rT, rp: tg.rpT, bid: tg.bidT, ask: tg.askT })
 
+/** One sentence on what the last control change did to r, r′ and the quotes. */
+function describeChange(a: Targets, b: Targets, what: string): string {
+  const px = (T: number) => (b.P0 + T * b.TICK).toFixed(1)
+  const mv: string[] = []
+  const dr = b.r - a.r
+  if (Math.abs(dr) >= 0.0005) mv.push(`r moved ${dr > 0 ? 'up' : 'down'} ${(Math.abs(dr) / b.TICK).toFixed(1)} ticks`)
+  const drp = b.rpRaw - b.r - (a.rpRaw - a.r)
+  if (Math.abs(drp) >= 0.0005) mv.push(`the forecast shift αŝs changed by ${drp > 0 ? '+' : '−'}${(Math.abs(drp) / b.TICK).toFixed(1)} ticks`)
+  if (a.bidT !== b.bidT) mv.push(`bid ${px(a.bidT)} → ${px(b.bidT)}`)
+  if (a.askT !== b.askT) mv.push(`ask ${px(a.askT)} → ${px(b.askT)}`)
+  const sa = a.askT - a.bidT
+  const sb = b.askT - b.bidT
+  if (sa !== sb) mv.push(`quoted spread ${sa} → ${sb} ticks`)
+  if (!mv.length) return what + ': nothing visible moved.'
+  if (a.bidT === b.bidT && a.askT === b.askT)
+    mv.push('but the quotes stayed on the same ticks, because the move was smaller than the rounding to the tick grid')
+  return what + ': ' + mv.join(', ') + '.'
+}
+
 const INIT: Params = { qPos: 10, gPos: 30, sPos: 30, aPos: 0 }
 const PRESETS: { label: string; v: Params }[] = [
   { label: 'Reset', v: { qPos: 10, gPos: 30, sPos: 30, aPos: 0 } },
@@ -73,6 +92,13 @@ export default function QuoteExplorer() {
   const reduced = useReducedMotion()
   const [st, setSt] = useState<Params>(INIT)
   const tg = useMemo(() => targets(st), [st])
+  const [change, setChange] = useState('Move a slider or pick a preset; this line says what changed.')
+  const update = (next: Params, what: (a: Targets, b: Targets) => string) => {
+    const a = targets(st)
+    const b = targets(next)
+    setChange(describeChange(a, b, what(a, b)))
+    setSt(next)
+  }
   const [anim, setAnim] = useState<{ t: number; d: Disp }>(() => ({ t: 0, d: toDisp(targets(INIT)) }))
   const tgRef = useRef(tg)
   useEffect(() => {
@@ -280,6 +306,33 @@ export default function QuoteExplorer() {
         <p aria-live="polite" className="qx-sentence">
           {parts.join(' ')}
         </p>
+        <p className="change-line qx-change" aria-live="polite">
+          <span className="k">WHAT JUST CHANGED</span>
+          {change}
+        </p>
+        <div className="readouts qx-readouts">
+          <span>
+            mid <b>{fx(tg.S, 2)}</b>
+          </span>
+          <span>
+            r <b>{fx(tg.r, 3)}</b>
+          </span>
+          <span>
+            r′ <b>{rpShown}</b>
+          </span>
+          <span>
+            bid <b className="c-bid">{px(tg.bidT)}</b>
+          </span>
+          <span>
+            ask <b className="c-ask">{px(tg.askT)}</b>
+          </span>
+          <span>
+            spread <b>{tg.askT - tg.bidT} ticks</b>
+          </span>
+          <span>
+            centre vs mid <b>{sg((tg.bidT + tg.askT) / 2 - tg.sT, 1)} ticks</b>
+          </span>
+        </div>
         <div className="qx-sliders">
           {sliders.map((sl) => (
             <div key={sl.id} className="qx-slider">
@@ -295,7 +348,14 @@ export default function QuoteExplorer() {
                 step={1}
                 value={st[sl.key]}
                 aria-valuetext={sl.text}
-                onChange={(e) => setSt((p) => ({ ...p, [sl.key]: Number(e.target.value) }))}
+                onChange={(e) => {
+                  const next = { ...st, [sl.key]: Number(e.target.value) }
+                  update(next, (_a, b) => {
+                    const nt = sliders.find((x) => x.key === sl.key)!
+                    const after = { q: sg(b.q, 0) + ' lots', γ: fx(b.g, 2), ŝ: sg(b.sh, 1) + ' bp', α: fx(b.a, 2) }[nt.sym]
+                    return `${nt.name} ${nt.sym}: ${nt.text} → ${after}`
+                  })
+                }}
               />
               <output htmlFor={sl.id} className="mono qx-val">
                 {sl.text}
@@ -307,7 +367,7 @@ export default function QuoteExplorer() {
           {PRESETS.map((p) => {
             const on = p.v.qPos === st.qPos && p.v.gPos === st.gPos && p.v.sPos === st.sPos && p.v.aPos === st.aPos
             return (
-              <button key={p.label} type="button" className="btn btn-sq" aria-pressed={on} onClick={() => setSt(p.v)}>
+              <button key={p.label} type="button" className="btn btn-sq" aria-pressed={on} onClick={() => update(p.v, () => 'Preset “' + p.label + '”')}>
                 {p.label}
               </button>
             )

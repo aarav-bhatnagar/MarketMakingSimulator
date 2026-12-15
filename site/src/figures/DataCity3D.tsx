@@ -1,5 +1,7 @@
-import { useMemo, useState } from 'react'
-import type { Dataset } from '../data/types'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { CanvasTip, ViewControls } from '../components/FigureKit'
+import type { Dataset, DatasetDay } from '../data/types'
+import { pointInPoly, useOrbit, useTip, type Tip, type View } from '../lib/orbit'
 import { FONT, line, polyPath, text, useCanvasFigure } from '../lib/canvas'
 import { prefersReducedMotion } from '../lib/motion'
 
@@ -23,6 +25,7 @@ const SYM_COLOR: Record<Sym, string> = { BTCUSDT: '#1F4E99', ETHUSDT: '#B4442C' 
 interface Model {
   dates: string[]
   data: Record<Sym, ([number, number] | null)[]>
+  days: Record<Sym, (DatasetDay | null)[]>
   total: number
   trades: number
   k: number
@@ -32,6 +35,7 @@ interface Model {
 function buildModel(ds: Dataset): Model {
   const dates = [...new Set(ds.days.map((d) => d.date))].sort()
   const data = { BTCUSDT: [], ETHUSDT: [] } as Model['data']
+  const days = { BTCUSDT: [], ETHUSDT: [] } as Model['days']
   let total = 0
   let trades = 0
   let k = 0
@@ -41,16 +45,18 @@ function buildModel(ds: Dataset): Model {
       const d = ds.days.find((x) => x.symbol === sym && x.date === date)
       if (d) {
         data[sym].push([d.n_events, d.n_trades])
+        days[sym].push(d)
         total += d.n_events
         trades += d.n_trades
         k++
       } else {
         data[sym].push(null)
+        days[sym].push(null)
         pending++
       }
     }
   }
-  return { dates, data, total, trades, k, pending }
+  return { dates, data, days, total, trades, k, pending }
 }
 
 const ease = (u: number) => {
@@ -58,21 +64,35 @@ const ease = (u: number) => {
   return 1 - Math.pow(1 - v, 3)
 }
 
-function draw(ctx: CanvasRenderingContext2D, m: Model, t: number, sel: Sel) {
+export interface BarKey {
+  sym: Sym
+  i: number
+}
+
+function draw(
+  ctx: CanvasRenderingContext2D,
+  m: Model,
+  t: number,
+  sel: Sel,
+  v: View,
+  hover: { x: number; y: number } | null,
+  pin: BarKey | null,
+  onHit: (k: BarKey | null, x: number, y: number) => void,
+) {
   const n = m.dates.length
   const half = (n - 1) / 2
-  const th = -0.32 + 0.055 * Math.sin(t * 0.012)
+  const th = -0.32 + 0.055 * Math.sin(t * 0.012) + v.yaw
   const c = Math.cos(th)
   const s = Math.sin(th)
-  const S = 74
-  const TILT = 0.4
+  const S = 74 * v.zoom
+  const TILT = Math.max(0.12, 0.4 + v.pitch * 0.5)
   const HPM = 1.0
   const CX = 556
   const CY = 312
   const P = (x: number, y: number, z: number): [number, number, number] => {
     const xr = x * c - y * s
     const yr = x * s + y * c
-    return [CX + xr * S, CY + yr * S * TILT - z * HPM, yr]
+    return [CX + xr * S, CY + yr * S * TILT - z * HPM * v.zoom * (1 - 0.3 * v.pitch), yr]
   }
   const Wb = 0.31
   const LX = -0.55
@@ -105,6 +125,7 @@ function draw(ctx: CanvasRenderingContext2D, m: Model, t: number, sel: Sel) {
   // bars, back to front
   interface Bar {
     sym: Sym
+    i: number
     x: number
     y: number
     d: [number, number] | null
@@ -117,7 +138,7 @@ function draw(ctx: CanvasRenderingContext2D, m: Model, t: number, sel: Sel) {
       const x = i - half
       const y = ROWY[sym]
       const rise = d ? ease((t - i * 1.2 - (sym === 'ETHUSDT' ? 4 : 0)) / 18) : 1
-      bars.push({ sym, x, y, d, depth: P(x, y, 0)[2], rise })
+      bars.push({ sym, i, x, y, d, depth: P(x, y, 0)[2], rise })
     })
   }
   bars.sort((a, b) => a.depth - b.depth)
@@ -161,6 +182,45 @@ function draw(ctx: CanvasRenderingContext2D, m: Model, t: number, sel: Sel) {
     )
   }
   const tags: { x: number; y: number; t: string; c: string }[] = []
+  let hit: Bar | null = null
+  let hitTop: [number, number, number] | null = null
+  let hitZ = 0
+  const hitTest = (b: Bar, z1: number) => {
+    if (!hover) return
+    // silhouette of the box: bottom and top rectangles' hull, tested as two quads + sides
+    const r = (z: number) => [
+      P(b.x - Wb, b.y - Wb, z),
+      P(b.x + Wb, b.y - Wb, z),
+      P(b.x + Wb, b.y + Wb, z),
+      P(b.x - Wb, b.y + Wb, z),
+    ]
+    const lo = r(0)
+    const hi = r(z1)
+    const quads = [hi, ...[0, 1, 2, 3].map((j) => [lo[j], lo[(j + 1) % 4], hi[(j + 1) % 4], hi[j]])]
+    for (const q of quads)
+      if (pointInPoly(hover.x, hover.y, q.flatMap((p) => [p[0], p[1]]))) {
+        hit = b
+        hitTop = P(b.x, b.y, z1)
+        hitZ = z1
+        return
+      }
+  }
+  const outline = (b: Bar, z1: number, col: string) => {
+    const r = (z: number) => [
+      P(b.x - Wb, b.y - Wb, z),
+      P(b.x + Wb, b.y - Wb, z),
+      P(b.x + Wb, b.y + Wb, z),
+      P(b.x - Wb, b.y + Wb, z),
+    ]
+    const hi = r(z1)
+    polyPath(ctx, hi.flatMap((p) => [p[0], p[1]]))
+    ctx.strokeStyle = col
+    ctx.lineWidth = 2
+    ctx.stroke()
+    const lo = r(0)
+    for (let j = 0; j < 4; j++) line(ctx, lo[j][0], lo[j][1], hi[j][0], hi[j][1], col, 1.2)
+  }
+  const marks: { b: Bar; z: number; col: string }[] = []
   const GHOST = 40
   for (const b of bars) {
     const dim = sel !== 'both' && sel !== b.sym
@@ -207,11 +267,26 @@ function draw(ctx: CanvasRenderingContext2D, m: Model, t: number, sel: Sel) {
     const base = b.sym === 'BTCUSDT' ? 70 : 72
     box(b, 0, h - capH, base, op, HUE[b.sym])
     box(b, h - capH, h, base - 40, op, HUE[b.sym])
+    hitTest(b, h)
+    if (pin && pin.sym === b.sym && pin.i === b.i) marks.push({ b, z: h, col: '#16181D' })
     if (sel === b.sym && b.rise > 0.98) {
       const tp = P(b.x, b.y, h)
       tags.push({ x: tp[0], y: tp[1] - 10, t: ev.toFixed(1), c: '#16181D' })
     }
   }
+  const hb = hit as Bar | null
+  const ht = hitTop as [number, number, number] | null
+  if (hb && !(pin && pin.sym === hb.sym && pin.i === hb.i)) marks.push({ b: hb, z: hitZ, col: '#6B6E76' })
+  for (const mk of marks) outline(mk.b, mk.z, mk.col)
+  if (pin && !tags.length) {
+    const pb = bars.find((b) => b.sym === pin.sym && b.i === pin.i && b.d)
+    if (pb && pb.d) {
+      const tp = P(pb.x, pb.y, (pb.d[0] / 1e6) * pb.rise)
+      tags.push({ x: tp[0], y: tp[1] - 10, t: (pb.d[0] / 1e6).toFixed(1) + 'M', c: '#16181D' })
+    }
+  }
+  if (hb && ht) onHit({ sym: hb.sym, i: hb.i }, ht[0], ht[1])
+  else onHit(null, 0, 0)
   for (const g of tags) text(ctx, g.t, g.x, g.y, { size: 11, fill: g.c, family: FONT.mono, anchor: 'middle' })
 
   let prevYear = ''
@@ -235,14 +310,60 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
   // button still lets the reader start the motion explicitly.
   const [moving, setMoving] = useState(() => !prefersReducedMotion())
   const m = useMemo(() => buildModel(dataset), [dataset])
+  const [pin, setPin] = useState<BarKey | null>(null)
+  const hoverKey = useRef<BarKey | null>(null)
+  const { tip, offer } = useTip()
+  const orbitRef = useRef<ReturnType<typeof useOrbit> | null>(null)
   const riseDone = 40 * TICK_MS
-  const { canvasRef, timeRef, setTime } = useCanvasFigure({
+  const dayTip = (k: BarKey, x: number, y: number): Tip | null => {
+    const d = m.days[k.sym][k.i]
+    if (!d) return null
+    return {
+      key: k.sym + k.i,
+      x,
+      y,
+      title: k.sym + ' · ' + d.date,
+      lines: [
+        (d.n_events / 1e6).toFixed(1) + 'M events (' + (d.n_trades / 1e6).toFixed(2) + 'M trades)',
+        'feed latency p50 ' + (d.feed_latency_p50_us / 1000).toFixed(1) + ' ms',
+        (d.snapshot_blocks - 1) + ' feed reconnect' + (d.snapshot_blocks === 2 ? '' : 's') + ' · click to pin',
+      ],
+    }
+  }
+  const { canvasRef, timeRef, setTime, repaint } = useCanvasFigure({
     width: W,
     height: H,
     running: moving,
     initialTime: moving ? 0 : 40 * TICK_MS,
-    draw: (ctx, ms) => draw(ctx, m, ms / TICK_MS, sel),
+    draw: (ctx, ms) => {
+      const o = orbitRef.current
+      draw(ctx, m, ms / TICK_MS, sel, o ? o.view.current : { yaw: 0, pitch: 0, zoom: 1 }, o?.hover.current ?? null, pin, (k, x, y) => {
+        hoverKey.current = k
+        offer(k ? dayTip(k, x, y) : null)
+      })
+    },
   })
+  const orbit = useOrbit(canvasRef, {
+    width: W,
+    onChange: () => repaint(),
+    yawRange: [-1.2, 1.2],
+    onTap: () => {
+      // the tap updated the hover point; repaint to hit-test, then pin what is under it
+      repaint()
+      const k = hoverKey.current
+      setPin((p) => (k && !(p && p.sym === k.sym && p.i === k.i) ? k : null))
+    },
+  })
+  useLayoutEffect(() => {
+    orbitRef.current = orbit
+  })
+  const pinned = pin ? m.days[pin.sym][pin.i] : null
+  const stepPin = (dir: number) => {
+    const order: BarKey[] = []
+    for (const sym of SYMS) m.days[sym].forEach((d, i) => d && order.push({ sym, i }))
+    const cur = pin ? order.findIndex((k) => k.sym === pin.sym && k.i === pin.i) : -1
+    setPin(order[(cur + dir + order.length) % order.length])
+  }
 
   const totB = (m.total / 1e9).toFixed(2) + 'B'
   const listFor = (sym: Sym) =>
@@ -312,14 +433,73 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
           )}
         </div>
       </div>
-      <div className="fig-scroll" tabIndex={0} role="region" aria-label="Figure 2 chart, scrolls horizontally">
+      <div className="fig-stage">
         <canvas
           ref={canvasRef}
-          className="fig-canvas"
+          className="fig-canvas fig-orbit"
+          tabIndex={0}
           style={{ aspectRatio: `${W} / ${H}` }}
           role="img"
-          aria-label={aria}
+          aria-roledescription="interactive 3-D chart"
+          aria-label={aria + ' Drag or use the arrow keys to rotate. Use the previous and next day buttons to read each day.'}
         />
+        <CanvasTip tip={tip} width={W} height={H} />
+      </div>
+      {pinned && pin && (
+        <div className="pin-panel" aria-live="polite">
+          <b>
+            {pin.sym} · {pinned.date}
+          </b>{' '}
+          (pinned; values from the converter's stats file)
+          <dl>
+            <div>
+              <dt>Events</dt>
+              <dd>{pinned.n_events.toLocaleString('en-US')}</dd>
+            </div>
+            <div>
+              <dt>Book updates</dt>
+              <dd>{pinned.n_book.toLocaleString('en-US')}</dd>
+            </div>
+            <div>
+              <dt>Trades</dt>
+              <dd>
+                {pinned.n_trades.toLocaleString('en-US')} ({((100 * pinned.n_trades) / pinned.n_events).toFixed(1)}%)
+              </dd>
+            </div>
+            <div>
+              <dt>Level deletes</dt>
+              <dd>{((100 * pinned.n_level_deletes) / pinned.n_book).toFixed(0)}% of book rows</dd>
+            </div>
+            <div>
+              <dt>Feed latency p50 / p99</dt>
+              <dd>
+                {(pinned.feed_latency_p50_us / 1000).toFixed(1)} / {(pinned.feed_latency_p99_us / 1000).toFixed(1)} ms
+              </dd>
+            </div>
+            <div>
+              <dt>Snapshot blocks</dt>
+              <dd>
+                {pinned.snapshot_blocks} ({pinned.snapshot_blocks - 1} reconnect{pinned.snapshot_blocks === 2 ? '' : 's'})
+              </dd>
+            </div>
+          </dl>
+        </div>
+      )}
+      <div className="fig-controls">
+        <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover a bar, click to pin it'} />
+        <div className="btn-row" role="group" aria-label="Read one day">
+          <button type="button" className="btn btn-sq" onClick={() => stepPin(-1)}>
+            ◀ Previous day
+          </button>
+          <button type="button" className="btn btn-sq" onClick={() => stepPin(1)}>
+            Next day ▶
+          </button>
+          {pin && (
+            <button type="button" className="btn btn-sq" onClick={() => setPin(null)}>
+              Unpin
+            </button>
+          )}
+        </div>
       </div>
       <div className="fig-controls">
         <div role="group" aria-label="Highlight a symbol" className="btn-row">

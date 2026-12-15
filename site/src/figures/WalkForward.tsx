@@ -76,6 +76,10 @@ const StaticLayer = memo(function StaticLayer() {
       <text x="971" y="70" fontSize="13" fill="#3D4048">Not yet seen</text>
       <line x1="824" y1="90" x2="1088" y2="90" stroke="#E3E2DC" />
       <line x1="824" y1="312" x2="1088" y2="312" stroke="#E3E2DC" />
+      <rect x={colX(0) - 4} y="74" width={colX(3) + CW - colX(0) + 8} height={rowY(NF - 1) + 34 - 74} fill="none" stroke="#9A5B12" strokeWidth="1.2" strokeDasharray="5 3" />
+      <text x={colX(0) - 2} y="366" fontSize="11.5" fontWeight="600" fill="#9A5B12" stroke="#FDFDFB" strokeWidth="4" paintOrder="stroke" letterSpacing="0.04em">DEV DAYS d1–d4 · NEVER TESTED</text>
+      <text x="824" y="420" fontSize="12" fontWeight="600" fill="#9A5B12">Dev days d1–d4 (SPEC §7.1)</text>
+      <text x="824" y="437" fontSize="12" fill="#4A4D55">All development happens here; never a test day.</text>
     </>
   )
 })
@@ -89,14 +93,21 @@ const RULES = [
 export default function WalkForward() {
   const [tick, setTick] = useState(() => (prefersReducedMotion() ? NF * FT : 0))
   const [playing, setPlaying] = useState(() => !prefersReducedMotion())
+  const [hoverF, setHoverF] = useState<number | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const inView = useInView(root)
   const onTick = useCallback((n: number) => setTick((t) => (t + n) % CYCLE), [])
   useTicker(playing && inView, 80, onTick)
 
-  const hold = tick >= NF * FT
-  const F = hold ? NF : Math.floor(tick / FT)
-  const P = hold ? 1 : (tick % FT) / FT
+  const pick = (r: number) => {
+    setTick(((r + NF) % NF) * FT + FT - 1)
+    setPlaying(false)
+  }
+  // Hovering a fold row previews it fully drawn, without touching the animation state.
+  const view = hoverF !== null ? hoverF * FT + FT - 1 : tick
+  const hold = view >= NF * FT
+  const F = hold ? NF : Math.floor(view / FT)
+  const P = hold ? 1 : (view % FT) / FT
   const appear = (r: number, k: number) => {
     if (r !== F) return 1
     const T = r + 4
@@ -150,12 +161,12 @@ export default function WalkForward() {
 
   return (
     <div className="fig-wf" ref={root}>
-      <div className="fig-scroll" tabIndex={0} role="region" aria-label="Figure 7 diagram, scrolls horizontally">
+      <div className="fig-stage">
         <svg
           viewBox="0 0 1100 452"
           className="fig-svg"
           role="img"
-          aria-label="Schematic of walk-forward validation. Twelve monthly days, December 2024 to November 2025, are columns; eight folds are rows. In each fold the earlier days train the model, the day before the test day is used only for tuning, and the test day is traded exactly once and stamped as used. A timeline below shows the days are one per month with unobserved gaps between them. This is a diagram of the protocol and shows no results."
+          aria-label="Schematic of walk-forward validation. Twelve monthly days, December 2024 to November 2025, are columns; eight folds are rows. In each fold the earlier days train the model, the day before the test day is used only for tuning, and the test day is traded exactly once and stamped as used. A timeline below shows the days are one per month with unobserved gaps between them. Days d1 to d4 are development days and are never tested. This is a diagram of the protocol and shows no results."
         >
           <defs>
             <pattern id="wfHatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -197,6 +208,22 @@ export default function WalkForward() {
             >
               {l.t}
             </text>
+          ))}
+          {Array.from({ length: NF }, (_, r) => (
+            <rect
+              key={'hit' + r}
+              x="12"
+              y={rowY(r) - 4}
+              width="782"
+              height="34"
+              fill="transparent"
+              style={{ cursor: 'pointer' }}
+              onMouseEnter={() => setHoverF(r)}
+              onMouseLeave={() => setHoverF(null)}
+              onClick={() => pick(r)}
+            >
+              <title>{`Fold ${r + 1}: train d1–d${r + 3}, validate d${r + 4}, test d${r + 5} once`}</title>
+            </rect>
           ))}
           {stamps.map((s) => (
             <g key={s.r} opacity={s.o}>
@@ -260,9 +287,23 @@ export default function WalkForward() {
       </div>
       <div className="fig-controls fig-controls-rule wf-controls">
         <div className="fig-note">
-          <b className="strong">Walk-forward protocol as specified (SPEC §7).</b> Schematic: cells show data roles, not results.
+          <b className="strong">Walk-forward protocol as specified (SPEC §7).</b> Hover a fold to preview it, click to
+          select; arrow keys step folds. Schematic: cells show data roles, not results.
         </div>
-        <div role="group" aria-labelledby="wf-fold-label" className="wf-folds">
+        <div
+          role="group"
+          aria-labelledby="wf-fold-label"
+          className="wf-folds"
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+            e.preventDefault()
+            const cur = hold ? NF - 1 : F
+            const nx = (cur + (e.key === 'ArrowRight' ? 1 : -1) + NF) % NF
+            pick(nx)
+            const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('.btn-num')
+            btns[nx]?.focus()
+          }}
+        >
           <button
             type="button"
             className="btn btn-sq wf-play"
@@ -279,10 +320,7 @@ export default function WalkForward() {
               className="btn btn-sq btn-num"
               aria-pressed={r === F}
               aria-label={`Show fold ${r + 1} of 8`}
-              onClick={() => {
-                setTick(r * FT + FT - 1)
-                setPlaying(false)
-              }}
+              onClick={() => pick(r)}
             >
               {r + 1}
             </button>

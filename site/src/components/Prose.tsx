@@ -82,3 +82,25 @@ export function Pending({ children, until }: { children: ReactNode; until: strin
     </span>
   )
 }
+
+/** Plain-English lead-in at the top of a section: no jargon, 2-3 sentences. */
+export function LeadIn({ children }: { children: ReactNode }) {
+  return (
+    <div className="lead-in">
+      <span className="lead-in-k">In plain English</span>
+      <p>{children}</p>
+    </div>
+  )
+}
+
+/** Collapsible box with the rigorous detail, closed by default. */
+export function ForPractitioners({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <details className="pract">
+      <summary>
+        <span className="pract-k">For practitioners</span> <span className="pract-t">{title}</span>
+      </summary>
+      <div className="pract-body">{children}</div>
+    </details>
+  )
+}

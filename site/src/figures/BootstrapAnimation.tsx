@@ -51,12 +51,21 @@ function quantile(sorted: number[], q: number) {
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (h - lo)
 }
 
-function build() {
+/** b values to show one block at a time: every block for short lists, strided for long ones. */
+function blockSteps(nb: number, start = 1, every = 1) {
+  const stride = Math.max(every, Math.ceil(nb / 24))
+  const out: number[] = []
+  for (let b = start; b < nb; b += stride) out.push(b)
+  out.push(nb)
+  return out
+}
+
+function build(meanL: number, seed: number) {
   const D = 4
   const M = 60
   const N = D * M
   const R = 200
-  const P = 0.1
+  const P = 1 / meanL
   const r1 = rng(20241201)
   const gauss = () => {
     const u = Math.max(1e-12, r1())
@@ -75,7 +84,7 @@ function build() {
     }
   }
   const obs = sharpe(pnl)
-  const r2 = rng(7919)
+  const r2 = rng(7919 + seed * 104729)
   const res: { blocks: Block[]; sh: number }[] = []
   for (let k = 0; k < R; k++) {
     const blocks: Block[] = []
@@ -83,7 +92,7 @@ function build() {
     while (filled < N) {
       const s = Math.min(N - 1, Math.floor(r2() * N))
       const dayEnd = (Math.floor(s / M) + 1) * M
-      const raw = 1 + Math.floor(Math.log(Math.max(1e-12, r2())) / Math.log(1 - P))
+      const raw = P >= 1 ? 1 : 1 + Math.floor(Math.log(Math.max(1e-12, r2())) / Math.log(1 - P))
       const L = Math.min(raw, dayEnd - s, N - filled)
       blocks.push({ s, L, dst: filled, cut: raw > dayEnd - s && L === dayEnd - s })
       filled += L
@@ -118,12 +127,11 @@ function build() {
   for (let k = 0; k < R; k++) {
     const nb = res[k].blocks.length
     if (k === 0) {
-      for (let b = 1; b <= nb; b++) for (let t = 0; t < 3; t++) frames.push({ r: k, b, done: b === nb ? 1 : 0, slow: true })
+      for (const b of blockSteps(nb)) for (let t = 0; t < 3; t++) frames.push({ r: k, b, done: b === nb ? 1 : 0, slow: true })
     } else if (k === 1) {
-      for (let b = 1; b <= nb; b++) frames.push({ r: k, b, done: b === nb ? 2 : 1, slow: true })
+      for (const b of blockSteps(nb)) frames.push({ r: k, b, done: b === nb ? 2 : 1, slow: true })
     } else if (k === 2) {
-      for (let b = 2; b <= nb + 1; b += 2)
-        frames.push({ r: k, b: Math.min(b, nb), done: Math.min(b, nb) === nb ? 3 : 2, slow: true })
+      for (const b of blockSteps(nb, 2, 2)) frames.push({ r: k, b, done: b === nb ? 3 : 2, slow: true })
     } else if (k < 20) {
       frames.push({ r: k, b: nb, done: k + 1, slow: false })
       frames.push({ r: k, b: nb, done: k + 1, slow: false })
@@ -133,13 +141,22 @@ function build() {
   const ciStart = frames.length
   for (let t = 0; t < 95; t++) frames.push({ r: R - 1, b: res[R - 1].blocks.length, done: R, slow: false, ci: t })
   return {
-    D, M, N, R, pnl, obs, res, ciLo, ciHi, lo, hi, step, NB, bw, bin, stackIdx, maxCount, frames, ciStart,
+    meanL, D, M, N, R, pnl, obs, res, ciLo, ciHi, lo, hi, step, NB, bw, bin, stackIdx, maxCount, frames, ciStart,
     amp: 44 / Math.max(...pnl.map(Math.abs)),
   }
 }
 type Sim = ReturnType<typeof build>
-let SIM: Sim | null = null
-const sim = () => (SIM ??= build())
+const SIMS = new Map<string, Sim>()
+const sim = (meanL: number, seed: number) => {
+  const k = meanL + ':' + seed
+  let s = SIMS.get(k)
+  if (!s) {
+    s = build(meanL, seed)
+    SIMS.set(k, s)
+  }
+  return s
+}
+const BLOCKS = [1, 2, 5, 10, 20, 40]
 
 const f3 = (v: number) => (v < 0 ? '−' : '') + Math.abs(v).toFixed(3)
 
@@ -322,7 +339,7 @@ function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
   ctx.strokeStyle = '#B4442C'
   ctx.lineWidth = 0.75
   ctx.strokeRect(228, 441, 14, 10)
-  text(ctx, 'block being copied (geometric length, mean 10 min here)', 248, 450, lg)
+  text(ctx, 'block being copied (geometric length, mean ' + S.meanL + ' min here)', 248, 450, lg)
   line(ctx, 604, 440, 604, 452, '#16181D', 0.75, [2, 3])
   text(ctx, 'day boundary', 612, 450, lg)
   line(ctx, 708, 440, 708, 452, '#16181D', 1)
@@ -339,16 +356,21 @@ function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
 }
 
 export default function BootstrapAnimation() {
-  const S = sim()
+  const [li, setLi] = useState(3) // mean block length 10 min
+  const [seed, setSeed] = useState(0)
+  const S = sim(BLOCKS[li], seed)
+  const iid = sim(1, seed)
   const [st, setSt] = useState(() =>
     prefersReducedMotion() ? { f: S.ciStart + 20, playing: false } : { f: 0, playing: true },
   )
   const root = useRef<HTMLDivElement>(null)
   const inView = useInView(root)
-  const onTick = useCallback((n: number) => setSt((p) => ({ ...p, f: (p.f + n) % S.frames.length })), [S])
+  const nFrames = S.frames.length
+  const onTick = useCallback((n: number) => setSt((p) => ({ ...p, f: p.f + n })), [setSt])
   useTicker(st.playing && inView, 80, onTick)
-  const { canvasRef } = useCanvasFigure({ width: W, height: H, running: false, draw: (ctx) => drawBoot(ctx, S, st.f) })
-  const fr = S.frames[st.f]
+  const f = st.f % nFrames
+  const { canvasRef } = useCanvasFigure({ width: W, height: H, running: false, draw: (ctx) => drawBoot(ctx, S, f) })
+  const fr = S.frames[f]
   const phaseText =
     fr.ci !== undefined
       ? '95% interval = 2.5th to 97.5th percentile of the resampled Sharpe ratios.'
@@ -356,17 +378,60 @@ export default function BootstrapAnimation() {
         ? 'Slow motion: one block at a time.'
         : 'Fast forward: one full resample per step.'
   const paused = !st.playing
+  // Changing the block length or the random draws jumps straight to the finished interval to compare widths.
+  const showCi = (nextS: Sim) => setSt({ f: nextS.ciStart + 12, playing: false })
+  const w = S.ciHi - S.ciLo
+  const wIid = iid.ciHi - iid.ciLo
   return (
     <div className="fig-boot" ref={root}>
-      <div className="fig-scroll" tabIndex={0} role="region" aria-label="Figure 8 animation, scrolls horizontally">
+      <div className="fig-stage">
         <canvas
           ref={canvasRef}
           className="fig-canvas"
           style={{ aspectRatio: `${W} / ${H}` }}
           role="img"
-          aria-label="Animated illustration of the stationary block bootstrap on illustrative data. Top: a synthetic, autocorrelated 1-minute PnL series over four test days separated by day boundaries. Random blocks of geometric length, never crossing a day boundary, are highlighted and copied in order into a resample strip below. Each finished resample adds one dot to a histogram of resampled Sharpe ratios on the right; after 200 resamples the 2.5th and 97.5th percentiles are marked as a 95 percent confidence interval."
+          aria-label={`Animated illustration of the stationary block bootstrap on illustrative data. Top: a synthetic, autocorrelated 1-minute PnL series over four test days separated by day boundaries. Random blocks of geometric length (mean ${S.meanL} minutes), never crossing a day boundary, are highlighted and copied in order into a resample strip below. Each finished resample adds one dot to a histogram of resampled Sharpe ratios on the right; after 200 resamples the 2.5th and 97.5th percentiles are marked as a 95 percent confidence interval from ${f3(S.ciLo)} to ${f3(S.ciHi)}.`}
         />
       </div>
+      <div className="ctl-row">
+        <label htmlFor="boot-L" className="ctl-label">
+          MEAN BLOCK LENGTH
+        </label>
+        <input
+          id="boot-L"
+          className="range"
+          type="range"
+          min={0}
+          max={BLOCKS.length - 1}
+          step={1}
+          value={li}
+          aria-valuetext={BLOCKS[li] + ' minutes'}
+          onChange={(e) => {
+            const n = Number(e.target.value)
+            setLi(n)
+            showCi(sim(BLOCKS[n], seed))
+          }}
+        />
+        <output htmlFor="boot-L" className="mono gb-val">
+          {BLOCKS[li]} min
+        </output>
+        <button
+          type="button"
+          className="btn btn-sq"
+          onClick={() => {
+            setSeed(seed + 1)
+            showCi(sim(BLOCKS[li], seed + 1))
+          }}
+        >
+          New random resamples
+        </button>
+      </div>
+      <p className="change-line" aria-live="polite">
+        <span className="k">INTERVAL WIDTH</span>
+        {BLOCKS[li] === 1
+          ? `With blocks of 1 minute every minute is drawn independently: width ${f3(w)}. That ignores the autocorrelation, so the interval is too narrow. Try 10 minutes.`
+          : `Mean block ${BLOCKS[li]} min: width ${f3(w)}, against ${f3(wIid)} if minutes were treated as independent (${(w / wIid).toFixed(2)}×). Autocorrelated PnL carries less information than it seems, so honest intervals are wider.`}
+      </p>
       <div className="fig-controls boot-controls">
         <div className="btn-row">
           <button
@@ -375,6 +440,14 @@ export default function BootstrapAnimation() {
             onClick={() => setSt((p) => ({ ...p, playing: !p.playing }))}
           >
             {paused ? 'Play' : 'Pause'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            aria-label="Step one frame"
+            onClick={() => setSt((p) => ({ f: (p.f % nFrames) + 1, playing: false }))}
+          >
+            Step ▸
           </button>
           <button type="button" className="btn btn-ghost" onClick={() => setSt({ f: 0, playing: true })}>
             Restart

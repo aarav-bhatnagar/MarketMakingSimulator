@@ -8,13 +8,31 @@ interface FigureProps {
   children: ReactNode
   /** Vertical padding (px) above / below, as in the mockup's figure blocks. */
   pad?: [number, number]
+  /** One line on how to read the figure, for readers new to the subject. */
+  howTo?: ReactNode
+  /** The one-line takeaway. */
+  takeaway?: ReactNode
 }
 
 /** A numbered figure: ruled frame, then a "Figure n." caption. */
-export function Figure({ id, n, caption, children, pad = [36, 64] }: FigureProps) {
+export function Figure({ id, n, caption, children, pad = [36, 64], howTo, takeaway }: FigureProps) {
   return (
     <figure id={id} className="figure wrap" style={{ paddingTop: pad[0], paddingBottom: pad[1] }}>
       <div className="figure-frame">{children}</div>
+      {(howTo || takeaway) && (
+        <div className="fig-howto">
+          {howTo && (
+            <p>
+              <b>How to read it.</b> {howTo}
+            </p>
+          )}
+          {takeaway && (
+            <p>
+              <b>Takeaway.</b> {takeaway}
+            </p>
+          )}
+        </div>
+      )}
       <figcaption className="figure-caption">
         <b>Figure {n}.</b> {caption}
       </figcaption>
