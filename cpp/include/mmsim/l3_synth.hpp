@@ -161,6 +161,10 @@ struct L3SynthStats {
     // consistency
     std::uint64_t engine_errors = 0, v_mismatch = 0;
     std::size_t max_live_orders = 0;
+    // exec-sim hooks (M4): trades replayed partly/not at all because the depth stream
+    // already reflected them (A1-B2), and phantom volume rotated front -> back
+    std::uint64_t trades_reflected = 0;
+    Qty reflected_qty = 0, rotated_qty = 0;
 };
 
 template <MatchingEngineApi Engine>
@@ -192,12 +196,38 @@ public:
 
     template <class F = NoFill>
     void on_event(const Event& e, F&& on_fill = F{}) {
-        apply_event(e, Placement{}, on_fill);
+        apply_event(e, Placement{}, on_fill, -1);
     }
     // Book row with a placement for the increase (A1-B3); other events ignore it.
     template <class F = NoFill>
     void apply_book(const Event& e, const Placement& pl, F&& on_fill = F{}) {
-        apply_event(e, pl, on_fill);
+        apply_event(e, pl, on_fill, -1);
+    }
+    // Trade row whose volume is (partly) already reflected in the depth stream (A1-B2):
+    // counts the event like on_event but replays only replay_qty (0..qty) as an IOC.
+    template <class F = NoFill>
+    void apply_trade(const Event& e, Qty replay_qty, F&& on_fill = F{}) {
+        apply_event(e, Placement{}, on_fill, replay_qty < 0 ? 0 : replay_qty);
+    }
+    // Moves `amount` of phantom volume from the FRONT of the (s, px) FIFO to its back
+    // (front-first priority-keeping reductions + one phantom add at the back). The
+    // phantom volume V is unchanged; own orders move forward. Used by the exec sim to
+    // re-attribute an already-reflected trade to front-of-queue consumption (A1-B2).
+    // Returns the qty actually moved (<= phantom volume at the level).
+    Qty rotate_front_phantom(Side s, Px px, Qty amount) {
+        const Qty v = phantom_qty(s, px);
+        if (amount > v) amount = v;
+        if (amount <= 0) return 0;
+        NoFill nf;
+        cancel_phantom(s, px, amount, v, nf, CancelModel::Front);
+        stats_.cancel_qty -= amount;  // a move, not a cancel
+        const OrderId id = next_id_++;
+        record(OpType::Add, id, s, px, amount);
+        const ExecResult r = eng_.add_limit(id, s, px, amount, nf, kOwnerExchange);
+        check(r.status);
+        if (r.filled != 0) ++stats_.engine_errors;  // the level existed: cannot cross
+        stats_.rotated_qty += amount;
+        return amount;
     }
 
     // Number of events processed since reset (the event_index of the next event).
@@ -210,7 +240,7 @@ public:
 
 private:
     template <class F>
-    void apply_event(const Event& e, const Placement& pl, F& on_fill) {
+    void apply_event(const Event& e, const Placement& pl, F& on_fill, Qty trade_replay) {
         ++event_index_;
         auto fw = [&](const Fill& f) {
             on_fill(f);
@@ -243,7 +273,7 @@ private:
             if (e.side > 1 || e.qty_lots <= 0 || !valid_px(e.price_ticks))
                 ++stats_.invalid_events;
             else
-                replay_trade(e, fw);
+                replay_trade(e, trade_replay < 0 || trade_replay > e.qty_lots ? e.qty_lots : trade_replay, fw);
         } else {
             ++stats_.invalid_events;
         }
@@ -374,6 +404,10 @@ private:
     // Removes d (> 0, <= phantom volume v) from phantom orders at (s, px).
     template <class Fw>
     void cancel_phantom(Side s, Px px, Qty d, Qty v, Fw& fw) {
+        cancel_phantom(s, px, d, v, fw, cfg_.cancel_model);
+    }
+    template <class Fw>
+    void cancel_phantom(Side s, Px px, Qty d, Qty v, Fw& fw, CancelModel model) {
         stats_.cancel_qty += d;
         auto take = [&](const OrderInfo& o, Qty c) {
             if (c >= o.qty) {
@@ -386,7 +420,7 @@ private:
                 ++stats_.cancels_partial;
             }
         };
-        if (cfg_.cancel_model == CancelModel::Uniform) {
+        if (model == CancelModel::Uniform) {
             std::uint32_t k = 0;
             while (d > 0) {
                 const std::uint64_t h = keyed_hash(cfg_.seed, cfg_.day, s, px, event_index_, k++);
@@ -425,7 +459,7 @@ private:
             need -= o.qty;
             return need > 0;
         };
-        if (cfg_.cancel_model == CancelModel::Front)
+        if (model == CancelModel::Front)
             eng_.for_each_order(s, px, collect);
         else
             eng_.for_each_order_rev(s, px, collect);
@@ -515,11 +549,15 @@ private:
     }
 
     template <class Fw>
-    void replay_trade(const Event& e, Fw& fw) {
+    void replay_trade(const Event& e, Qty t, Fw& fw) {
         const Side taker = e.side == 0 ? Side::Bid : Side::Ask;
         const Side maker = e.side == 0 ? Side::Ask : Side::Bid;
         const Px px = e.price_ticks;
-        const Qty t = e.qty_lots;
+        if (t < e.qty_lots) {
+            ++stats_.trades_reflected;
+            stats_.reflected_qty += e.qty_lots - t;
+        }
+        if (t <= 0) return;
         const std::uint32_t li = index_.find(key(maker, px));
         if (li != IdMap::kEmpty) {
             ++stats_.trades_at_known_level;

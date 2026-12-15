@@ -125,7 +125,7 @@ Record (16 bytes): int64 ts_us (local time of the feature snapshot), float32 val
 | `id_map` | Open-addressing flat hash map from order ID to pool index, pre-sized. Gives O(1) cancel and modify lookup without per-insert allocation. |
 | `matching_engine` | **L3 price-time-priority matching engine** (§4.1). |
 | `l3_synth` | Turns the replayed L2 deltas and trade prints into L3 order flow ("phantom" exchange orders) for the matching engine (§5). |
-| `latency` | Order-entry/cancel latency (constant + jitter, seeded `std::mt19937_64`), plus model-inference latency. Feed latency comes from the data (`local_ts − exch_ts`). |
+| `latency` | Order-entry/cancel latency (constant + uniform jitter keyed on our message sequence number with an own integer mapping, per A1-S10; arrivals never reorder our messages), plus model-inference latency (default 1 ms). Feed latency comes from the data (`local_ts − exch_ts`). |
 | `exec_sim` | Our orders live as real orders in the matching engine's FIFO queues, so fills are queue-aware by construction (§5). |
 | `fees` | Maker and taker fees in bps per fill. Negative maker fees (rebates) are allowed. |
 | `portfolio` | Inventory, cash, fees paid, mark-to-mid equity, and a sampled PnL series. |
@@ -216,6 +216,12 @@ Everything is configurable. These are the defaults:
   - **Trade/depth reconciliation on exchange time (A1-B2).** A depth update with event time `E` already includes trades with `exch_ts ≤ E`. The sim keeps `last_depth_exch_ts[side][px]`. A trade with `trade.exch_ts ≤ last_depth_exch_ts` at its level is "already reflected": the preceding decrease that covered it is re-attributed from a (uniform) cancel to front-of-queue consumption, so the trade volume is never counted twice and never moves us forward. Within an equal-`local_ts` group, trades are processed before book rows for matching. Test: a depth decrease followed by a trade with `trade.exch_ts ≤ depth.exch_ts` gives the same fill quantity as the trade-first ordering.
   - **Crossing without a print (A1-S2).** If the exchange's opposite best reaches our resting price with no trade print, we are filled as maker for `min(our qty, crossing level qty)` at our price. The share of fills from this rule is reported.
   - **Random numbers (A1-S10).** Separate RNG streams per purpose. Cancel draws are keyed on `hash(seed, day, side, px, event_index)` so both arms see the same draw for the same market event; jitter is keyed on our order sequence number. Own uniform mapping (no `std::` distributions, which are implementation-defined). ΔSharpe is reported over ≥ 5 sim seeds.
+  - **M4 implementation details (exec_sim; flagged for `backtest-auditor`).**
+    - An order joins the engine (back of its level) just before the first market event with `exch_ts ≥ arrive_exch_ts`. An order already in the engine but not eligible for a trade print (`exch_ts < arrive`, or `≥ cancel arrival`) is pulled out for that print and re-inserted at the same queue position. A not-yet-arrived order that an opposite book update would cross goes back to pending (post-only re-check at arrival).
+    - A cancelled order stays fillable by lagging prints (`exch_ts < cancel arrival`) for `cancel_hold_us` = 50 ms of local time after its cancel arrived, then is removed.
+    - `E_prev` in the A1-B3 split is the exchange time of the previous depth batch (stream-wide). An update with `E < a` (our order was activated by an earlier-arriving event) puts the whole increase ahead.
+    - A1-B2 re-attribution: an already-reflected trade consumes no phantom volume. If the covering depth decrease was recorded while our order rested at the level, our position is set to `max(0, A_before − front_consumed − c_ahead·(d−r)/d)` (front consumption replaces the cancel's ahead share; phantom moved front → back) and we fill `min(our qty, r − A_before)`. Without such a record the print walks the level's FIFO virtually (phantom ahead of us rotates to the back; we fill once the volume ahead has traded). Our orders at better prices fill first (trade-through).
+    - Order size is the caller's choice in M4 (the A1-N4 cap is applied by the M5 strategy).
   - **Order size (A1-N4).** Order quantity is a fixed notional, capped at 5% of the median touch quantity; the actual ratio is reported.
 - **Partial fills** come out of the FIFO matching naturally.
 - **Visibility.** Features and the strategy see only the **exchange** L2 book (phantom volume), never our own orders. Our resting orders take part in matching, but they do not move the replayed exchange book. That means there is no market impact beyond queue displacement, which is a documented limitation and reasonable for small size.
@@ -390,7 +396,7 @@ Commit and push to `origin/main` at the completion of each milestone. The front-
   - the ASan test run is clean;
   - `mebench` reports orders/s and p50/p99/p99.9 per op for v0 vs optimised, on synthetic flow and on L3 flow derived from real data;
   - the numbers are logged in PROJECT §10.
-- [ ] **M4 Execution sim.** `latency`, `exec_sim` (on the matching engine), `fees`, `portfolio`. *Accept:* unit tests for
+- [x] **M4 Execution sim.** `latency`, `exec_sim` (on the matching engine), `fees`, `portfolio`. *Accept:* unit tests for
   - queue depletion by trades and by each cancel-position model;
   - L2/phantom reconciliation (no double count after a trade);
   - trade-through;

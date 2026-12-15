@@ -2,7 +2,7 @@
 
 > This document tells the story of the project: what was built, why it was built that way, how it was tested, and what the results show. **SPEC.md** is the precise build contract (formats, models, milestones). **This file** explains the reasoning and the evidence behind it. Sections fill in as milestones complete. A section marked *Pending (Mn)* has not been reached yet.
 
-**Status:** M0, M1 (data) and M2 (L2 book + bench) complete; M3 (matching engine) and F1 (site) in progress. Last updated 2026-12-14.
+**Status:** M0, M1 (data), M2 (L2 book + bench) and M4 (execution sim) complete; M3 (matching engine) and F1 (site) in progress. Last updated 2026-12-14.
 
 ## Contents
 1. [Motivation & goals](#1-motivation--goals)
@@ -167,15 +167,30 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 - Result: **0 mismatches on all 24 days**, 0 crossed or locked books, and 1–7 snapshot resets per day handled.
 - About 3% of rows delete levels that were never in the 1000-level snapshot. These are expected, and they are counted, not treated as errors.
 
-*Still pending (M3–M4):*
+*Still pending (M3, M5; M4 is in §6.2):*
 - the **L3 matching engine**:
   - price-time priority;
   - the add, cancel, modify, partial-fill and full-fill semantics;
   - why a dense price ladder with intrusive FIFO lists, an order-ID → pool-index map for O(1) cancel, and a pre-allocated order pool were chosen over `std::map`/`std::list`, with their complexities;
   - the edge-case and differential tests;
-- the L2 → L3 reconstruction that puts our quotes into real FIFO queues;
 - the event loop;
-- the latency, queue-aware fill, fee and inventory models, with their assumptions and how each is justified.
+
+### 6.2 Execution simulator (M4)
+Modules: `latency.hpp`, `fees.hpp`, `portfolio.hpp`, `exec_sim.hpp/.cpp`, plus two hooks added to `l3_synth` (`apply_trade` with a partial replay, `rotate_front_phantom`). The exact rules are in SPEC §5; this is the reasoning.
+
+- **Our orders are real engine orders** (`owner = self`) in the same FIFO as the phantom exchange liquidity, so fills are queue-aware by construction. A fixed table of 64 own-order slots plus reserved report/scratch vectors keeps the event path allocation-free.
+- **Two clocks (A1-B1).** The strategy decides on local time. An order joins its level just before the first market event with `exch_ts ≥ arrive_exch_ts`, and an event fills it only if `arrive ≤ exch_ts < cancel_arrive`. Because the trade and depth streams have different feed lags, an order can already be in the engine when a print with an earlier exchange time arrives. Such orders are pulled out for that print and re-inserted ahead of their successor, so the print neither fills them nor moves them. Cancelled orders remain fillable by lagging prints for 50 ms of local time.
+- **Reconciliation (A1-B2).** A print whose exchange time is at or before the last depth update at its level is already in the depth. It consumes no phantom volume. Its effect on our position is re-attributed to front-of-queue consumption: exactly when the covering decrease was recorded while we rested there, otherwise by a virtual FIFO walk. Unit test: the trade-first and depth-first orderings give the same fill and the same phantom volume under all three cancel models.
+- **Split, post-only, crossing, gaps, EOD.** These are the A1-B3 time-weighted split (E_prev = the previous depth batch), A1-S3 post-only rejects at arrival, A1-S2 cross fills (the phantom add trades against our order as maker), A1-S4 gaps (`find_reconnect_gaps`, an offline scan of the day; orders are cancelled and submits rejected inside a gap) and the A1-S9 book walk at the end of the day.
+- **Accounting.** Position in lots and cash in ticks·lots are exact integers; fees are doubles. `ExecSim::consistent()` checks the engine's own volume against our order table, order by order.
+
+**Smoke run (dev day d1, BTCUSDT 2024-12-01; `bin/release/execsmoke.exe data/bin/BTCUSDT_20241201.evt`).** A trivial join-the-touch quoter, 1 lot per side, `q_max` 10, 5 ms latency, requote every 100 ms. It quotes for 60 min after a 30 min warm-up, over 6.15M events. Not a strategy result.
+| cancel model | fills (lots) | trade / cross / reflected / split-dependent | fees (USDT) | PnL after EOD exit (USDT) | checks |
+|---|---|---|---|---|---|
+| uniform | 2,441 | 82.9% / 16.1% / 0.9% / 30.8% | 47.11 | −64.17 | ledger OK, engine OK, final q = 0 |
+| back (pessimistic) | 2,153 | 78.4% / 20.9% / 0.8% / 31.9% | not recorded | −57.07 | ledger OK, engine OK, final q = 0 |
+
+107 post-only rejects, 2,658 already-reflected prints (220 used a recorded decrease), 0 gaps in this slice, 0 engine errors, 0 ineligible fills.
 
 ## 7. Strategy & ML
 *Pending (M5–M7).* This section will cover:
@@ -235,6 +250,20 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 - Randomized equivalence against the reference book: 1M ops at a narrow window, and 500k ops at the default window.
 - `validate` on all 24 real days: 0 mismatches. I independently re-ran it on ETH 2025-06-01 (97M events): 0 mismatches.
 
+**M4 tests (execution sim):** `test_exec_sim.cpp` (12 cases), `test_latency.cpp`, `test_fees.cpp`, `test_portfolio.cpp`. They cover:
+- queue depletion by trades, with partial fills;
+- each cancel model on the SPEC case (10 ahead, us, 10 behind, a decrease of 5 leaves 5 ahead under `front` and 10 under `back`; `uniform` lands in between and is deterministic per seed);
+- depletion by cancels and then a fill;
+- A1-B2 trade-first vs depth-first equivalence under all three models, plus a reflected print with no recorded decrease;
+- trade-through;
+- arrival latency (a pending order; an engine order with a later-local print whose `exch_ts < arrive`), and cancel latency (a print before the cancel arrives fills, one after does not; removal after the hold);
+- post-only rejects, a cross fill without a print, and the time-weighted vs pessimistic split;
+- gap detection, cancellation and rejoining at the back;
+- inventory limits, an exact EOD book walk (cash, cost vs mid, fees), fee arithmetic with a rebate, and jitter bounds and FIFO order.
+
+Full suite: 92 cases, 0 failures. ASan was not run because it is not installed on this machine.
+- **Finding:** cross fills are 16–21% of fill volume in the smoke run, so A1-S2 matters. When we absorb a crossing phantom add it is removed from the replayed book until the next update at that level (see §12).
+
 **Design audit A1 (backtest-auditor, 2026-12-14, before any execution or ML code).** A read-only reviewer was asked to find anything that would make the final Sharpe claim optimistic, leaky or statistically invalid. It found 6 blockers, 11 should-fix items and 7 notes. All were accepted and written into SPEC as binding rules, each tagged `A1-…`.
 
 | ID | Finding | Resolution (SPEC) |
@@ -280,6 +309,7 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 
 - **Opt 1:** the v1 IdMap used Fibonacci hashing, which scatters sequential IDs, so every lookup missed into a 128 MB table. Opt 1 replaced it with a fold, `h = k ^ (k>>32); h ^= h>>20`, so consecutive IDs share cache lines. Kept, with the differential test green.
 - Further optimisations (hot/cold split, prefetch, smaller ladder slots) move to M9.
+- **M4 note (measured during the smoke run, not a benchmark):** the full L3 path (l3_synth + engine + exec sim) runs at about 0.15M events/s on BTC. The same slice with no quoting runs at the same speed (40.4 s and 43.9 s vs 42.0 s), so the cost is in l3_synth's phantom maintenance, not the exec sim. That speed is about 9 min per BTC day, and it is an M9 target: the uniform-cancel FIFO walk and the snapshot-end level scan are the suspects.
 
 *Still to come:*
 - the benchmark method: warm-up, median of 5 runs, and per-op `__rdtsc` latency with the timer overhead subtracted;
@@ -299,6 +329,8 @@ Every number will cite its run ID.
 Known from the design, and to be expanded with evidence:
 - **No self-impact.** Our orders are not inserted into the replayed book. This is reasonable only for small size.
 - **Queue position is reconstructed, not observed.** L2 data doesn't show individual orders. Exchange liquidity is rebuilt as synthetic L3 "phantom" orders, and where cancels come from in the queue is a modelling choice (uniform by default, with front and back as sensitivity runs).
+- **Cross fills consume the crossing phantom add.** When an opposite update reaches our price (A1-S2), the phantom add trades against our order and that volume is missing from the replayed book until the next update at that level. This is a small self-impact, and it shows up as "explained" drift in the l3_synth diagnostics.
+- **A1-B2 re-attribution is approximate** when several of our orders share one level, or when a print is only partly covered by a recorded decrease (SPEC §5 M4 details).
 - **Non-contiguous sample days.** There are a limited number of test days, which means wide confidence intervals.
 - **One venue, two symbols, a single 12-month window.**
 
@@ -334,6 +366,14 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-14 | M6: `grid_ms` must divide 1000 | arbitrary grid | Return windows are whole seconds of grid samples. |
 | 2026-12-14 | M6: Window totals (not per-second rates) for trade count and volume | rates | The names say "over W". Trees are scale-invariant. |
 | 2026-12-14 | Sharpe on 1-min mark-to-mid PnL, 365-day annualization; walk-forward with one-shot test days; paired stationary-bootstrap CIs | Daily Sharpe; k-fold CV | 1-min sampling gives enough observations from about 20 test days. k-fold would leak future information in time series. |
+| 2026-12-15 | M4: our orders are real `owner=self` orders in the L3 engine FIFO | Statistical `queue_ahead` counter per quote | Partial fills, trade-through and cancel models come out of FIFO matching, and the M3 differential test already covers the matching. |
+| 2026-12-15 | M4: an order joins the engine at the first event with `exch_ts ≥ arrive`; prints that are ineligible for it pull it out and re-insert it at the same position | Activate on the local clock; ignore stream-lag inversions | Trade and depth feed lags differ by milliseconds. Without the pull-out, a print that happened before our arrival could fill us (the A1-B1 test case). |
+| 2026-12-15 | M4: cancelled orders stay fillable by lagging prints for 50 ms of local time after the cancel arrives | Remove at the first event past the cancel arrival; keep forever | Removing at once would let a lagging print skip a stale quote, which is optimistic. 50 ms covers the measured p99.9 feed latency (~21 ms on BTC d1). |
+| 2026-12-15 | M4: already-reflected prints consume no phantom volume; their queue effect is re-attributed (record path or virtual FIFO walk) via `l3_synth::rotate_front_phantom` | Replay every print (M3 behaviour); undo and redo the depth cancel | Replaying double-counts volume (A1-B2). Undo/redo would need per-order history. Rotating keeps the phantom volume V exact and the decision independent of our orders, so both arms see the same phantom totals. |
+| 2026-12-15 | M4: A1-B3 window `E_prev` = previous depth batch exchange time (stream-wide) | Previous update at the same level | Binance diff messages batch all levels over one interval, so arrival time within the batch is what matters. |
+| 2026-12-15 | M4: gaps from an offline scan of the day (`find_reconnect_gaps`) | Detect online at snapshot start | A1-S4 defines a gap from the last book row before the snapshot, which is only known afterwards. This is a data artefact, not market information, so the sim may know it. Features still use the causal M6 rules. |
+| 2026-12-15 | M4: exact integer cash (ticks·lots, int64) and double fees | Double cash | No drift. The smoke run checks a ledger rebuilt from the reports against the portfolio exactly. |
+| 2026-12-15 | M4: jitter from a counter-based hash keyed on our message sequence number, not `std::mt19937_64` | Seeded mt19937_64 (old SPEC table) | A1-S10 asks for keyed streams and our own mapping. SPEC table updated. |
 
 ## 14. Timeline
 
@@ -345,6 +385,7 @@ Known from the design, and to be expanded with evidence:
 | M1 Data | 2026-12-14 | `2fb7ea6` | 24 days, 2.66B events; 44 tests; independent row-by-row spot check |
 | F1 Site v1 | 2026-12-14 | `e1a36d2` | Working-paper site, 8 interactive figures (6 canvas 3D/animated), real dataset figures, Pages deploy; results still placeholders |
 | M6 Features | 2026-12-14 | (this commit) | 25-column featdump, bit-identical to Python reference on a real hour; no-lookahead perturbation test; 20.7M rows over 24 days in 92 s |
+| M4 Execution sim | 2026-12-15 | (uncommitted) | latency/fees/portfolio/exec_sim, 92 test cases pass; 1 h BTC d1 smoke run: 2,441 fills, ledger and engine checks OK |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:
