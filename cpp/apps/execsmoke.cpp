@@ -3,6 +3,8 @@
 // fixed size, |q| <= q_max) is driven through ExecSim for a slice of the day; the run
 // prints fills, fees, PnL and accounting cross-checks (an independent ledger rebuilt
 // from the fill reports vs Portfolio, engine own volume vs our order table).
+// Quoting stops 1 s before the slice end: begin_liquidation() sends the cancels through
+// the cancel latency, the remaining events are still replayed, then liquidate() (A1-S9).
 // Not a strategy evaluation: no parameters are tuned here.
 //
 // usage: execsmoke <file.evt> [--start-min 30] [--minutes 60] [--qty 1] [--qmax 10]
@@ -158,7 +160,8 @@ int main(int argc, char** argv) {
                 if (!sim->consistent()) ++consistency_fail;
                 next_sample += 60'000'000;
             }
-            if (last_local >= next_dec) {
+            if (!sim->liquidating() && last_local >= t_end - 1'000'000) sim->begin_liquidation(last_local);  // A1-S9
+            if (last_local >= next_dec && !sim->liquidating()) {
                 if (!started) {
                     started = true;
                     eq_start = sim->portfolio().equity_mid(sim->exch_best_bid(), sim->exch_best_ask());
@@ -207,11 +210,15 @@ int main(int argc, char** argv) {
                 (unsigned long long)st.reflected_trades, (unsigned long long)st.recon_records_used,
                 (long long)st.reflected_rotated_qty, (unsigned long long)st.splits, (long long)st.split_ahead_qty,
                 (long long)st.split_inc_qty);
+    std::printf("a1-b2 records: overflow %llu  no-record (not rotated) %llu   dropped prints (order already removed) %llu (%lld lots)\n",
+                (unsigned long long)st.rec_overflow, (unsigned long long)st.reflected_no_record,
+                (unsigned long long)st.dropped_prints, (long long)st.dropped_print_qty);
     std::printf("gaps: %llu  gap time %.3f s  scoring minutes touched %llu  orders cancelled by gaps %llu\n",
                 (unsigned long long)st.gaps, static_cast<double>(st.gap_us) / 1e6, (unsigned long long)st.gap_minutes,
                 (unsigned long long)st.gap_cancels);
-    std::printf("pnl (USDT): before EOD %.4f (mid-marked, pos %lld lots)  EOD liquidation cost %.4f + taker fee %.4f  final %.4f\n",
-                eq_mid - eq_start, (long long)pos_pre, st.liq_cost, st.liq_fees, pf.equity_mid(bb, ba) - eq_start);
+    std::printf("pnl (USDT): before EOD %.4f (mid-marked, pos %lld lots)  EOD liquidation cost %.4f (shortfall %lld lots, penalty %.4f) + taker fee %.4f  final %.4f\n",
+                eq_mid - eq_start, (long long)pos_pre, st.liq_cost, (long long)st.liq_shortfall_qty, st.liq_penalty, st.liq_fees,
+                pf.equity_mid(bb, ba) - eq_start);
     std::printf("fees paid %.4f USDT  traded notional %.2f USDT  max |q| %lld lots  pnl samples %zu\n", pf.fees(),
                 static_cast<double>(pf.traded_notional_ticks_lots()) * unit, (long long)pf.max_abs_position(),
                 pf.series().size());

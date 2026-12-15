@@ -33,3 +33,18 @@ TEST_CASE("latency: jitter is bounded, keyed on the sequence number, never reord
     }
     CHECK(varied);
 }
+
+TEST_CASE("latency: jitter is keyed on the day; reset(day) restarts the FIFO clamp") {
+    LatencyConfig c;
+    c.jitter_us = 100000;
+    Latency a(c), b(c);
+    a.reset(20241201);
+    b.reset(20241202);
+    bool differs = false;
+    for (std::uint64_t seq = 1; seq <= 50; ++seq) differs |= a.jitter(seq) != b.jitter(seq);
+    CHECK(differs);
+    const Ts first = a.arrival(1000, 1, false);
+    (void)a.arrival(500000, 2, false);
+    a.reset(20241201);
+    CHECK(a.arrival(1000, 1, false) == first);
+}

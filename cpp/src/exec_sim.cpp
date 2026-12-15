@@ -1,6 +1,7 @@
 #include "mmsim/exec_sim.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace mmsim {
 
@@ -13,6 +14,7 @@ const char* to_string(RejectReason r) noexcept {
         case RejectReason::TableFull: return "table_full";
         case RejectReason::Invalid: return "invalid";
         case RejectReason::UnknownId: return "unknown_id";
+        case RejectReason::Liquidating: return "liquidating";
     }
     return "?";
 }
@@ -77,12 +79,17 @@ void ExecSim::reset_day(std::uint32_t day, std::span<const GapRange> gaps) {
     cfg_.day = day;
     synth_.reset();
     synth_.set_day(day);
-    lat_.reset();
+    lat_.reset(day);
     pf_.reset();
     st_ = ExecStats{};
     own_.fill(Own{});
     n_live_ = 0;
     recs_.fill(Rec{});
+    ghosts_.fill(Ghost{});
+    ghost_next_ = 0;
+    liquidating_ = false;
+    next_own_id_ = 0;  // ids and the jitter sequence restart every day (day-independent draws)
+    msg_seq_ = 0;
     reports_.clear();
     gaps_.assign(gaps.begin(), gaps.end());
     gap_i_ = 0;
@@ -131,6 +138,22 @@ void ExecSim::recompute_bounds() noexcept {
     }
 }
 
+void ExecSim::add_ghost(const Own& o) noexcept {
+    ghosts_[static_cast<std::size_t>(ghost_next_)] = Ghost{o.arrive, o.cancel_arrive, o.px, o.side, true};
+    ghost_next_ = (ghost_next_ + 1) % static_cast<int>(ghosts_.size());
+}
+
+// A print at p (maker side, exch T) that would have reached a removed order while it
+// was still eligible: the order is gone, so the print is dropped for it. Counted once.
+void ExecSim::count_dropped(Side maker, Px p, Ts T, Qty q) noexcept {
+    for (const Ghost& g : ghosts_) {
+        if (!g.valid || g.side != maker || better(maker, p, g.px) || T < g.arrive || T >= g.cancel_arrive) continue;
+        ++st_.dropped_prints;
+        st_.dropped_print_qty += q;
+        return;
+    }
+}
+
 void ExecSim::report(const Own& o, ReportType t, RejectReason r, FillSource src, Qty qty, double fee) {
     reports_.push_back(ExecReport{o.id, cur_local_, cur_exch_, qty, o.qty, fee, o.px, o.side, t, r, src});
 }
@@ -148,6 +171,10 @@ Qty ExecSim::working_qty(Side side) const noexcept {
 SubmitResult ExecSim::submit(Ts t, Side side, Px px, Qty qty) {
     ++st_.submits;
     SubmitResult r;
+    if (liquidating_) {
+        r.reason = RejectReason::Liquidating;
+        return r;
+    }
     if (in_gap_) {
         ++st_.rej_gap;
         r.reason = RejectReason::Gap;
@@ -228,6 +255,7 @@ void ExecSim::expire_zombies(Ts local) {
             if (eng_.cancel(o.id) != Status::Ok) ++st_.engine_errors;
             report(o, ReportType::Cancelled, RejectReason::None, FillSource::None, 0, 0);
             ++st_.cancels_done;
+            add_ghost(o);
             free_slot(s);
             continue;
         }
@@ -249,6 +277,7 @@ void ExecSim::activate(Ts exch) {
             report(o, ReportType::Cancelled, RejectReason::None, FillSource::None, 0, 0);
             ++st_.cancels_done;
             ++st_.cancels_before_arrival;
+            add_ghost(o);
             free_slot(s);
             continue;
         }
@@ -357,6 +386,7 @@ void ExecSim::on_trade(const Event& e) {
     const Side maker = e.side == 0 ? Side::Ask : Side::Bid;
     const Px p = e.price_ticks;
     const Ts T = e.exch_ts_us;
+    count_dropped(maker, p, T, e.qty_lots);
     const Ts last_depth = synth_.last_depth_exch_ts(maker, p);
     if (last_depth != 0 && T <= last_depth) {  // already reflected in the depth (A1-B2)
         ++st_.reflected_trades;
@@ -466,15 +496,23 @@ void ExecSim::on_reflected(const Event& e, Side maker, Px p, Qty t) {
     if (rem <= 0 || at_level == 0) return;
     // 2) record path: the covering depth update was a decrease recorded while our order
     //    rested at p. Replace the uniform cancel's ahead share by front consumption.
-    const Ts last_depth = synth_.last_depth_exch_ts(maker, p);
-    for (Rec& r : recs_) {
-        if (!r.valid || r.side != maker || r.px != p || r.exch != last_depth || r.d_rem <= 0) continue;
+    //    Records are matched earliest-first among those with exch >= T (a later depth
+    //    update at the level does not hide the decrease that reflected the print).
+    bool used = false;
+    while (rem > 0) {
+        Rec* best = nullptr;
+        for (Rec& x : recs_)
+            if (x.valid && x.side == maker && x.px == p && x.exch >= T && x.d_rem > 0 && (!best || x.exch < best->exch))
+                best = &x;
+        if (!best) break;
+        Rec& r = *best;
         const int s = find_slot(r.own);
         if (s < 0 || own_[static_cast<std::size_t>(s)].st != St::Active || own_[static_cast<std::size_t>(s)].px != p ||
             !eligible(own_[static_cast<std::size_t>(s)], T)) {
             r.valid = false;
-            break;
+            continue;
         }
+        used = true;
         ++st_.recon_records_used;
         const Qty x = std::min(rem, r.d_rem);
         const Qty cf = std::min(r.a_before, x);
@@ -488,9 +526,14 @@ void ExecSim::on_reflected(const Event& e, Side maker, Px p, Qty t) {
         r.d_rem -= x;
         rem -= x;
         if (f > 0) own_manual_fill(s, f, p, FillSource::Reflected);
-        break;
     }
     if (rem <= 0) return;
+    // A covering decrease exists but its record is gone: the cancel share already
+    // applied stands; rotating the full print on top would be optimistic.
+    if (!used && synth_.last_decrease_exch_ts(maker, p) >= T) {
+        ++st_.reflected_no_record;
+        return;
+    }
     // 3) virtual FIFO walk over the level: phantom ahead is consumed (rotated to the
     //    back), eligible own orders fill when reached, ineligible ones are skipped.
     std::array<std::pair<int, Qty>, kMaxOwn> fills;
@@ -566,8 +609,9 @@ void ExecSim::on_book(const Event& e) {
         }
         recompute_bounds();
     }
-    // 2) time-weighted split of an increase at our level (A1-B3).
-    Placement pl{};
+    // 2) time-weighted split of an increase at our level (A1-B3), one placement per order.
+    std::array<std::pair<OrderId, Qty>, kMaxOwn> want;
+    int nw = 0;
     int rec_slot = -1;
     for (int i = 0; i < n_live_; ++i) {
         const int sl = live_[static_cast<std::size_t>(i)];
@@ -587,12 +631,11 @@ void ExecSim::on_book(const Event& e) {
                 if (cfg_.split_model == SplitModel::Pessimistic) num = den;
             }
         }
-        if (X > V && num > 0 && pl.ahead_qty == 0) {
+        if (X > V && num > 0) {
             const Qty inc = X - V;
             const Qty ahead = num == den ? inc : static_cast<Qty>((static_cast<double>(inc) * static_cast<double>(num)) / static_cast<double>(den));
             if (ahead > 0) {
-                pl.ahead_of = w.id;
-                pl.ahead_qty = ahead;
+                want[static_cast<std::size_t>(nw++)] = {w.id, ahead};
                 w.split_dep = true;
                 ++st_.splits;
                 st_.split_inc_qty += inc;
@@ -600,30 +643,63 @@ void ExecSim::on_book(const Event& e) {
             }
         }
     }
+    // FIFO among our orders at one level = id order. Cumulative ahead c_k = max(a_1..a_k);
+    // c_k - c_{k-1} goes directly ahead of order k.
+    std::array<Placement, kMaxOwn> pls;
+    int np = 0;
+    if (nw > 1)
+        std::sort(want.begin(), want.begin() + nw, [](const auto& a, const auto& b) { return a.first < b.first; });
+    Qty cum = 0;
+    for (int k = 0; k < nw; ++k) {
+        const auto [id, a] = want[static_cast<std::size_t>(k)];
+        if (a <= cum) continue;
+        pls[static_cast<std::size_t>(np++)] = Placement{id, a - cum};
+        cum = a;
+    }
     // 3) decrease at a level where our order rests: record the ahead/behind split of the
     //    cancel so a later already-reflected trade can be re-attributed (A1-B2).
     Qty a_before = -1;
     if (X < V && rec_slot >= 0) a_before = phantom_ahead(own_[static_cast<std::size_t>(rec_slot)]);
     const OrderId rec_id = rec_slot >= 0 ? own_[static_cast<std::size_t>(rec_slot)].id : 0;
-    synth_.apply_book(e, pl, fw);
+    synth_.apply_book(e, std::span<const Placement>(pls.data(), static_cast<std::size_t>(np)), fw);
     if (a_before >= 0) {
         const int sl = find_slot(rec_id);
         if (sl >= 0) {
             const Qty a_after = phantom_ahead(own_[static_cast<std::size_t>(sl)]);
+            // One record per decrease. Free slots: invalid, consumed, older than
+            // rec_horizon_us of exchange time, or whose order is no longer resting at the
+            // record's level. Otherwise evict the oldest (counted: rec_overflow).
             Rec* r = nullptr;
-            for (Rec& x : recs_)
-                if (x.valid && x.side == s && x.px == px) r = &x;
+            for (Rec& x : recs_) {
+                if (x.valid && x.d_rem > 0 && x.exch + cfg_.rec_horizon_us >= E) {
+                    const int xs = find_slot(x.own);
+                    if (xs >= 0 && own_[static_cast<std::size_t>(xs)].st == St::Active &&
+                        own_[static_cast<std::size_t>(xs)].px == x.px && own_[static_cast<std::size_t>(xs)].side == x.side)
+                        continue;
+                }
+                r = &x;
+                break;
+            }
             if (!r) {
-                r = &recs_[static_cast<std::size_t>(rec_next_)];
-                rec_next_ = (rec_next_ + 1) % static_cast<int>(recs_.size());
+                r = &recs_[0];
+                for (Rec& x : recs_)
+                    if (x.exch < r->exch) r = &x;
+                ++st_.rec_overflow;
             }
             *r = Rec{rec_id, E, a_before, a_before - a_after, V - X, px, s, true};
         }
     }
 }
 
+void ExecSim::begin_liquidation(Ts local_ts) {
+    if (liquidating_) return;
+    liquidating_ = true;
+    cancel_all(local_ts);
+}
+
 void ExecSim::liquidate(Ts local_ts) {
     reports_.clear();
+    begin_liquidation(local_ts);
     cur_local_ = local_ts;
     cur_source_ = FillSource::Liquidation;
     while (n_live_ > 0) {
@@ -648,7 +724,7 @@ void ExecSim::liquidate(Ts local_ts) {
     Qty rem = q > 0 ? q : -q;
     Px last = hit == Side::Bid ? bb : ba;
     const double unit = cfg_.tick_size * cfg_.lot_size;
-    std::array<std::pair<Px, Qty>, 256> takes;
+    std::array<std::pair<Px, Qty>, 257> takes;  // <= 256 levels + the shortfall
     int nt = 0;
     eng_.for_each_level(hit, [&](const LevelView& lv) {
         const Qty avail = lv.qty - lv.own_qty;
@@ -657,14 +733,16 @@ void ExecSim::liquidate(Ts local_ts) {
         takes[static_cast<std::size_t>(nt++)] = {lv.px, x};
         last = lv.px;
         rem -= x;
-        return rem > 0 && nt < static_cast<int>(takes.size());
+        return rem > 0 && nt < static_cast<int>(takes.size()) - 1;
     });
-    if (rem > 0) {  // book exhausted: the remainder at the worst price seen
+    if (rem > 0) {  // beyond the walked levels: worst price seen, plus a penalty
         st_.liq_shortfall_qty += rem;
-        if (nt < static_cast<int>(takes.size()))
-            takes[static_cast<std::size_t>(nt++)] = {last, rem};
-        else
-            takes[static_cast<std::size_t>(nt - 1)].second += rem;
+        const double f = cfg_.liq_shortfall_penalty_bps * 1e-4;
+        const double lp = static_cast<double>(last);
+        Px pen = hit == Side::Bid ? static_cast<Px>(std::floor(lp * (1.0 - f))) : static_cast<Px>(std::ceil(lp * (1.0 + f)));
+        if (pen < 1) pen = 1;
+        st_.liq_penalty += std::fabs(lp - static_cast<double>(pen)) * static_cast<double>(rem) * unit;
+        takes[static_cast<std::size_t>(nt++)] = {pen, rem};
     }
     for (int k = 0; k < nt; ++k) {
         const auto [px, x] = takes[static_cast<std::size_t>(k)];

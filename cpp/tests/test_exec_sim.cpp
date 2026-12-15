@@ -380,3 +380,128 @@ TEST_CASE("exec: end-of-day liquidation walks the book (A1-S9)") {
     CHECK(s->portfolio().fees() == doctest::Approx(fees));
     CHECK(s->stats().liq_fees == doctest::Approx(498 * 1e-4 * 5e-4));
 }
+
+TEST_CASE("exec: reflected print matched to the earliest covering decrease, not the last depth update (A1-B2)") {
+    // 10 ahead, us 5, 10 behind. Decrease at E1 = 5000 reflects a 4-lot print at 4900;
+    // a second update at the same level (E2 = 5050, +2) arrives before the print. The
+    // print must use the E1 record: front consumption leaves 6 ahead in every model
+    // (v0 matched only r.exch == last depth, missed it and rotated the full print on
+    // top of the cancel share: 2 ahead under Front).
+    for (CancelModel m : {CancelModel::Uniform, CancelModel::Front, CancelModel::Back}) {
+        CAPTURE(to_string(m));
+        auto s = make(cfg(m));
+        const OrderId id = join_bid_100_with_behind(*s);
+        s->on_event(bk(Side::Bid, 100, 16, 5000, 5100));
+        s->on_event(bk(Side::Bid, 100, 18, 5050, 5150));
+        s->on_event(tr(Aggressor::Sell, 100, 4, 4900, 5200));
+        CHECK(filled(*s) == 0);
+        CHECK(s->stats().reflected_trades == 1);
+        CHECK(s->stats().recon_records_used == 1);
+        CHECK(ahead_of(*s, id, Side::Bid, 100) == 6);
+        CHECK(s->synth().phantom_qty(Side::Bid, 100) == 18);
+        CHECK(s->consistent());
+    }
+}
+
+TEST_CASE("exec: trade-through via the reflected path fills the better-priced order first") {
+    auto s = make(cfg());
+    const OrderId id = join_bid_100(*s);
+    s->on_event(bk(Side::Bid, 99, 10, 2500, 2550));
+    s->on_event(bk(Side::Bid, 99, 5, 3000, 3050));  // depth already reflects the print
+    s->on_event(tr(Aggressor::Sell, 99, 20, 2900, 3100));
+    FillSource src{};
+    CHECK(filled(*s, &src) == 5);
+    CHECK(src == FillSource::Reflected);
+    CHECK(s->stats().reflected_trades == 1);
+    CHECK(s->live_orders() == 0);
+    OrderInfo info{};
+    CHECK_FALSE(s->engine().get(id, info));
+    CHECK(s->synth().phantom_qty(Side::Bid, 99) == 5);  // not consumed twice
+    CHECK(s->consistent());
+}
+
+TEST_CASE("exec: lagging print after the cancel hold expired is dropped and counted") {
+    auto s = make(cfg(CancelModel::Uniform, 5000));
+    base_book(*s);
+    const SubmitResult r = s->submit(2000, Side::Bid, 101, 5);  // arrives 7000
+    s->on_event(bk(Side::Bid, 90, 1, 7500, 7600));            // activates
+    REQUIRE(s->cancel(9000, r.id));                             // arrives 14000, held to local 64000
+    s->on_event(tr(Aggressor::Sell, 101, 2, 13000, 65000));     // eligible exch ts, order already removed
+    CHECK(filled(*s) == 0);
+    CHECK(s->live_orders() == 0);
+    CHECK(s->stats().dropped_prints == 1);
+    CHECK(s->stats().dropped_print_qty == 2);
+    s->on_event(tr(Aggressor::Sell, 101, 2, 14000, 65100));  // after the cancel arrived: not dropped
+    s->on_event(tr(Aggressor::Sell, 102, 2, 13000, 65200));  // does not reach 101
+    CHECK(s->stats().dropped_prints == 1);
+}
+
+TEST_CASE("exec: each of our orders at a level gets its own split placement (A1-B3)") {
+    auto s = make(cfg());
+    base_book(*s);
+    const SubmitResult a = s->submit(2000, Side::Bid, 100, 1);  // arrives 2100
+    const SubmitResult b = s->submit(2200, Side::Bid, 100, 1);  // arrives 2300
+    s->on_event(bk(Side::Bid, 90, 1, 2000, 2050));               // E_prev = 2000
+    s->on_event(bk(Side::Bid, 100, 30, 2400, 2500));             // +20 in window (2000, 2400]
+    // a: 1/4 of 20 = 5 ahead; b: 3/4 = 15 ahead (5 of them already ahead of a)
+    CHECK(ahead_of(*s, a.id, Side::Bid, 100) == 15);
+    CHECK(ahead_of(*s, b.id, Side::Bid, 100) == 25);
+    CHECK(behind_of(*s, b.id, Side::Bid, 100) == 5);
+    CHECK(s->stats().splits == 2);
+    CHECK(s->stats().split_ahead_qty == 20);
+    CHECK(s->consistent());
+}
+
+TEST_CASE("exec: a day's latency draws and ids do not depend on earlier days") {
+    ExecConfig c = cfg();
+    c.latency.jitter_us = 1000;
+    auto run_day = [](ExecSim& s, std::uint32_t day) {
+        s.reset_day(day);
+        base_book(s);
+        std::vector<std::pair<OrderId, Ts>> out;
+        for (Ts t = 2000; t < 2010; ++t) {
+            const SubmitResult r = s.submit(t, Side::Bid, 99, 1);
+            out.emplace_back(r.id, r.arrive_exch_ts);
+            s.cancel(t, r.id);
+        }
+        return out;
+    };
+    auto x = make(c);
+    const auto a = run_day(*x, 20241201);
+    const auto b_after_a = run_day(*x, 20241202);
+    auto y = make(c);
+    const auto b_fresh = run_day(*y, 20241202);
+    CHECK(b_after_a == b_fresh);
+    CHECK(a != b_fresh);  // the day is part of the jitter key
+}
+
+TEST_CASE("exec: liquidation applies the cancel latency and penalises the shortfall (A1-S9)") {
+    SUBCASE("orders stay fillable until their cancels arrive; no new submits") {
+        auto s = make(cfg());
+        join_bid_100(*s);
+        s->begin_liquidation(2500);  // cancel arrives 2600
+        CHECK(s->submit(2500, Side::Ask, 102, 1).reason == RejectReason::Liquidating);
+        s->on_event(tr(Aggressor::Sell, 100, 12, 2550, 2560));
+        CHECK(filled(*s) == 2);
+        s->liquidate(3000);
+        CHECK(s->live_orders() == 0);
+        CHECK(s->portfolio().position() == 0);
+        CHECK(s->stats().liq_qty == 2);  // 1 @90, 1 shortfall
+    }
+    SUBCASE("shortfall beyond the walked levels is priced worse than the last level") {
+        auto s = make(cfg());
+        base_book(*s);
+        s->submit(2000, Side::Bid, 101, 5);
+        s->on_event(bk(Side::Bid, 90, 1, 2100, 2150));
+        s->on_event(tr(Aggressor::Sell, 101, 5, 3000, 3100));
+        REQUIRE(s->portfolio().position() == 5);
+        s->on_event(bk(Side::Bid, 90, 0, 3150, 3200));
+        s->on_event(bk(Side::Bid, 100, 3, 3200, 3300));  // bids: 100 x 3 only
+        s->liquidate(4000);
+        CHECK(s->portfolio().position() == 0);
+        CHECK(s->stats().liq_shortfall_qty == 2);
+        // 3 @100, shortfall 2 @ floor(100 * (1 - 50 bps)) = 99
+        CHECK(s->portfolio().cash_ticks_lots() == -505 + 300 + 198);
+        CHECK(s->stats().liq_penalty == doctest::Approx(2 * 1e-4));
+    }
+}

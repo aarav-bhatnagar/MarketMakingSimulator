@@ -264,6 +264,18 @@ Modules: `latency.hpp`, `fees.hpp`, `portfolio.hpp`, `exec_sim.hpp/.cpp`, plus t
 Full suite: 92 cases, 0 failures. ASan was not run because it is not installed on this machine.
 - **Finding:** cross fills are 16–21% of fill volume in the smoke run, so A1-S2 matters. When we absorb a crossing phantom add it is removed from the replayed book until the next update at that level (see §12).
 
+**Audit M4 (backtest-auditor, 2026-12-15, review of `a36bc0c`).** All findings fixed the same day; result effect on the 1 h BTC d1 smoke run (`results/m4perf/after_uniform.txt` → `after_audit_fixes_uniform.txt`): fills 2,441 → 2,438, PnL before EOD −64.12 → −64.02 USDT, reflected rotation 32,260 → 14,716 lots.
+
+| Finding | Severity | Resolution |
+|---|---|---|
+| A1-B2 record matched only `r.exch == last depth`: a second depth update at the level hid the covering decrease, and the walk rotated the full print on top of the cancel share (optimistic) | Major | Match the earliest record with `exch ≥ T`, then the next; one record per decrease (32 slots, stale > 1 s reusable, live evictions counted: 0 in the smoke run); no rotation when a covering decrease exists but no record does (114 prints in the smoke run). Test: E1 decrease, E2 update, print → 6 ahead in all cancel models |
+| Jitter and own ids depended on earlier days (`msg_seq_`, `next_own_id_` not reset) | Major | Reset per day; day added to the jitter key. Test: day A then B equals a fresh B |
+| Prints dropped by `expire_zombies` / pre-arrival cancels were silent | Minor | Counted (`dropped_prints`, ring of the last 16 removed orders), printed by execsmoke (0 in the smoke run) |
+| A1-B3 split went to only one of our orders per level | Minor | One placement per order (cumulative max of the desired ahead amounts) |
+| EOD liquidation ignored the cancel latency; shortfall priced at the last level | Minor | `begin_liquidation` sends cancels through the latency and stops submits; shortfall priced 50 bps beyond the last level walked; SPEC §5: M5 books the exit cost into the last 1-min return |
+| Undisclosed approximations: common random numbers across arms; gap cancels use the A1-S4 snapshot | Note | Disclosed in SPEC §5 and §12 |
+| Test gaps: lagging print after the hold, trade-through via the reflected path | Note | Tests added (106 cases in the suite, ASan clean) |
+
 **Design audit A1 (backtest-auditor, 2026-12-14, before any execution or ML code).** A read-only reviewer was asked to find anything that would make the final Sharpe claim optimistic, leaky or statistically invalid. It found 6 blockers, 11 should-fix items and 7 notes. All were accepted and written into SPEC as binding rules, each tagged `A1-…`.
 
 | ID | Finding | Resolution (SPEC) |
@@ -310,6 +322,13 @@ Full suite: 92 cases, 0 failures. ASan was not run because it is not installed o
 - **Opt 1:** the v1 IdMap used Fibonacci hashing, which scatters sequential IDs, so every lookup missed into a 128 MB table. Opt 1 replaced it with a fold, `h = k ^ (k>>32); h ^= h>>20`, so consecutive IDs share cache lines. Kept, with the differential test green.
 - Further optimisations (hot/cold split, prefetch, smaller ladder slots) move to M9.
 - **M4 note (measured during the smoke run, not a benchmark):** the full L3 path (l3_synth + engine + exec sim) runs at about 0.15M events/s on BTC. The same slice with no quoting runs at the same speed (40.4 s and 43.9 s vs 42.0 s), so the cost is in l3_synth's phantom maintenance, not the exec sim. That speed is about 9 min per BTC day, and it is an M9 target: the uniform-cancel FIFO walk and the snapshot-end level scan are the suspects.
+- **M4 perf fix (2026-12-15): L3 replay path 0.16M → 4.46M events/s (27×), results bit-identical.** Profiled with a temporary synth-only harness that timed each event class: even no-op book rows (L2 size = phantom volume) cost ~1 µs, and the per-event cost grew with the number of tracked levels. Cause: `l3_synth` keyed its `(side, px) → level` IdMap as `side << 32 | px`. IdMap's locality fold (M3 opt 1) reduces that to `px ^ side`, so bid and ask levels over the same price range claimed the same home slots, and linear probing merged ~29k levels into one long cluster. The suspects in the note above (the uniform-cancel FIFO walk, the snapshot-end scan) were not the cause.
+
+  | Change | Before | After |
+  |---|---|---|
+  | Level key `(px << 1) \| side` (each level gets its own home slot) + uniform-cancel walk from the nearer end of the FIFO (same pick: lot r from the front is lot v−1−r from the back) | 37.77 s, **0.16M ev/s**, 6.1 µs/event | 1.38 s, **4.46M ev/s**, 0.22 µs/event |
+
+  Method: `execsmoke data/bin/BTCUSDT_20241201.evt` (defaults: 30 min warm-up + 60 min quoting, 6,152,129 events, uniform cancels), wall time of the replay loop, median of 5 runs, before binary built from `a36bc0c`. AMD Ryzen AI 9 HX 370, MSVC 14.52 `/O2 /Oi /DNDEBUG /MD`, machine not idle. The split between the two changes is not resolved: single runs are noisy (the front model, which the walk change does not touch, measured 3.05M and 5.28M ev/s in two runs), and the key fix alone measured 2.3M ev/s in one uniform run. Bit-identity: the execsmoke summaries for uniform, front and back match line for line apart from the wall-time line (`results/m4perf/before_*.txt` vs `after_*.txt`). The 106-case doctest suite (engine differential tests included) and the ASan build pass.
 
 *Still to come:*
 - the benchmark method: warm-up, median of 5 runs, and per-op `__rdtsc` latency with the timer overhead subtracted;
@@ -331,6 +350,8 @@ Known from the design, and to be expanded with evidence:
 - **Queue position is reconstructed, not observed.** L2 data doesn't show individual orders. Exchange liquidity is rebuilt as synthetic L3 "phantom" orders, and where cancels come from in the queue is a modelling choice (uniform by default, with front and back as sensitivity runs).
 - **Cross fills consume the crossing phantom add.** When an opposite update reaches our price (A1-S2), the phantom add trades against our order and that volume is missing from the replayed book until the next update at that level. This is a small self-impact, and it shows up as "explained" drift in the l3_synth diagnostics.
 - **A1-B2 re-attribution is approximate** when several of our orders share one level, or when a print is only partly covered by a recorded decrease (SPEC §5 M4 details).
+- **Common random numbers are only approximate across strategy arms.** Cancel draws are keyed per market event (A1-S10), but each draw is scaled by the phantom volume at that level, which our own fills and placements change. Two arms that diverge in their orders can therefore see different picks after the first divergence at a level.
+- **Gap cancels are optimistic.** Inside a reconnect gap (A1-S4) our orders are cancelled at the gap start with no latency and no fills, using the snapshot that ends the gap. A live system would not know about the disconnect immediately, and its orders could fill while it was blind.
 - **Non-contiguous sample days.** There are a limited number of test days, which means wide confidence intervals.
 - **One venue, two symbols, a single 12-month window.**
 
@@ -374,6 +395,11 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | M4: gaps from an offline scan of the day (`find_reconnect_gaps`) | Detect online at snapshot start | A1-S4 defines a gap from the last book row before the snapshot, which is only known afterwards. This is a data artefact, not market information, so the sim may know it. Features still use the causal M6 rules. |
 | 2026-12-15 | M4: exact integer cash (ticks·lots, int64) and double fees | Double cash | No drift. The smoke run checks a ledger rebuilt from the reports against the portfolio exactly. |
 | 2026-12-15 | M4: jitter from a counter-based hash keyed on our message sequence number, not `std::mt19937_64` | Seeded mt19937_64 (old SPEC table) | A1-S10 asks for keyed streams and our own mapping. SPEC table updated. |
+| 2026-12-15 | M4 perf: l3_synth level key `(px << 1) \| side` + uniform pick walked from the nearer end of the FIFO (0.16M → 4.46M ev/s, bit-identical) | Per-level Fenwick/order-statistic tree for the uniform pick; change IdMap's hash; profile-guided rewrite | Profiling showed the cost was probe chains in the level index, not the walk. The key change is one line and cannot change results (iteration over `levels_` is insertion-ordered). The nearer-end walk picks the same order by construction. A Fenwick tree would need hooks into every engine mutation, and the target was already met. |
+| 2026-12-15 | Audit M4: A1-B2 records, one per decrease, matched earliest-first with `exch ≥ T`; no rotation when the covering decrease has no record | Keep the last-depth match; rotate anyway | The last-depth match missed records whenever a second update followed (optimistic). Not rotating when the record is lost is the conservative choice. |
+| 2026-12-15 | Audit M4: jitter keyed on (seed, day, seq), sequence and own ids reset per day | Global sequence across days | A test day's draws must not depend on which days were replayed before it (frozen evaluation, A1-S10). |
+| 2026-12-15 | Audit M4: one A1-B3 placement per own order at a level (cumulative max) | Forbid two own orders per level | The strategy may re-quote at a price while an old order's cancel is still in flight; forbidding it would change strategy behaviour. |
+| 2026-12-15 | Audit M4: EOD exit via `begin_liquidation` (cancels through the latency) and a 50 bps shortfall penalty | Instant cancel; shortfall at the last level | Orders can still fill while cancels are in flight. Pricing the shortfall at the last walked level understates the exit cost. |
 
 ## 14. Timeline
 
@@ -386,6 +412,7 @@ Known from the design, and to be expanded with evidence:
 | F1 Site v1 | 2026-12-14 | `e1a36d2` | Working-paper site, 8 interactive figures (6 canvas 3D/animated), real dataset figures, Pages deploy; results still placeholders |
 | M6 Features | 2026-12-14 | (this commit) | 25-column featdump, bit-identical to Python reference on a real hour; no-lookahead perturbation test; 20.7M rows over 24 days in 92 s |
 | M4 Execution sim | 2026-12-15 | (uncommitted) | latency/fees/portfolio/exec_sim, 92 test cases pass; 1 h BTC d1 smoke run: 2,441 fills, ledger and engine checks OK |
+| M4 perf + audit fixes | 2026-12-15 | (uncommitted) | L3 replay 0.16M → 4.46M ev/s (level-index key fix), bit-identical; auditor's M4 findings fixed; 106 test cases, ASan clean |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:

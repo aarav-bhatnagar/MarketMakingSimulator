@@ -196,18 +196,24 @@ public:
 
     template <class F = NoFill>
     void on_event(const Event& e, F&& on_fill = F{}) {
-        apply_event(e, Placement{}, on_fill, -1);
+        apply_event(e, {}, on_fill, -1);
     }
     // Book row with a placement for the increase (A1-B3); other events ignore it.
     template <class F = NoFill>
     void apply_book(const Event& e, const Placement& pl, F&& on_fill = F{}) {
-        apply_event(e, pl, on_fill, -1);
+        apply_event(e, std::span<const Placement>(&pl, 1), on_fill, -1);
+    }
+    // Several placements (one per own order at the level, FIFO order): applied in
+    // order, each clamped to what is left of the increase; the rest goes to the back.
+    template <class F = NoFill>
+    void apply_book(const Event& e, std::span<const Placement> pls, F&& on_fill = F{}) {
+        apply_event(e, pls, on_fill, -1);
     }
     // Trade row whose volume is (partly) already reflected in the depth stream (A1-B2):
     // counts the event like on_event but replays only replay_qty (0..qty) as an IOC.
     template <class F = NoFill>
     void apply_trade(const Event& e, Qty replay_qty, F&& on_fill = F{}) {
-        apply_event(e, Placement{}, on_fill, replay_qty < 0 ? 0 : replay_qty);
+        apply_event(e, {}, on_fill, replay_qty < 0 ? 0 : replay_qty);
     }
     // Moves `amount` of phantom volume from the FRONT of the (s, px) FIFO to its back
     // (front-first priority-keeping reductions + one phantom add at the back). The
@@ -230,6 +236,11 @@ public:
         return amount;
     }
 
+    // Exchange timestamp of the last depth DECREASE at (s, px), 0 if none (A1-B2).
+    [[nodiscard]] Ts last_decrease_exch_ts(Side s, Px px) const {
+        const std::uint32_t i = index_.find(key(s, px));
+        return i == IdMap::kEmpty ? 0 : levels_[i].last_dec_exch;
+    }
     // Number of events processed since reset (the event_index of the next event).
     [[nodiscard]] std::uint64_t event_index() const noexcept { return event_index_; }
     // Exchange timestamp of the last depth update at (s, px), 0 if none (A1-B2).
@@ -240,7 +251,7 @@ public:
 
 private:
     template <class F>
-    void apply_event(const Event& e, const Placement& pl, F& on_fill, Qty trade_replay) {
+    void apply_event(const Event& e, std::span<const Placement> pl, F& on_fill, Qty trade_replay) {
         ++event_index_;
         auto fw = [&](const Fill& f) {
             on_fill(f);
@@ -311,14 +322,20 @@ private:
         Qty last_dec = 0;       // size decrease of the last L2 update (0 if not a decrease)
         Qty drift = 0;          // |v - x| as counted in the aggregates
         Ts last_book_exch = 0;
+        Ts last_dec_exch = 0;   // exch_ts of the last L2 update that decreased the size
         Px px = 0;
         std::uint32_t snap_gen = 0;
         Side side = Side::Bid;
         bool unexplained = false;
     };
 
+    // Level key: (px << 1) | side. Interleaving the side into bit 0 gives every (side, px)
+    // its own home slot under IdMap's locality-preserving fold. The v0 key
+    // (side << 32 | px) folded to px ^ side, so bid and ask levels over the same price
+    // range competed for the same slots and linear probing merged them into one
+    // cluster of ~all tracked levels: ~1 us of probing per lookup (M4 perf fix).
     static std::uint64_t key(Side s, Px px) noexcept {
-        return (static_cast<std::uint64_t>(s) << 32) | static_cast<std::uint32_t>(px);
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(px)) << 1) | static_cast<std::uint64_t>(s);
     }
     LevelState& state(Side s, Px px) {
         const std::uint64_t k = key(s, px);
@@ -425,19 +442,29 @@ private:
             while (d > 0) {
                 const std::uint64_t h = keyed_hash(cfg_.seed, cfg_.day, s, px, event_index_, k++);
                 const Qty r = static_cast<Qty>(uniform_below(h, static_cast<std::uint64_t>(v)));
+                // The picked order is the phantom order holding lot r (lots numbered
+                // front to back). Walk from the nearer end: from the back, the same order
+                // holds lot v - 1 - r numbered back to front (identical pick, ~half the
+                // walk on average; M4 perf).
+                const bool from_front = r < v - r;
+                const Qty target = from_front ? r : v - 1 - r;
                 Qty cum = 0;
                 OrderInfo pick{};
                 bool found = false;
-                eng_.for_each_order(s, px, [&](const OrderInfo& o) {
+                auto walk = [&](const OrderInfo& o) {
                     if (o.owner != kOwnerExchange) return true;
                     cum += o.qty;
-                    if (cum > r) {
+                    if (cum > target) {
                         pick = o;
                         found = true;
                         return false;
                     }
                     return true;
-                });
+                };
+                if (from_front)
+                    eng_.for_each_order(s, px, walk);
+                else
+                    eng_.for_each_order_rev(s, px, walk);
                 if (!found) {  // engine/synth disagreement; never expected
                     ++stats_.engine_errors;
                     return;
@@ -472,7 +499,7 @@ private:
     }
 
     template <class Fw>
-    void set_level(Side s, Px px, Qty x, Ts exch_ts, Fw& fw, const Placement& pl) {
+    void set_level(Side s, Px px, Qty x, Ts exch_ts, Fw& fw, std::span<const Placement> pls) {
         LevelState* L = &state(s, px);
         if (in_snapshot_) L->snap_gen = gen_;
         const Qty v = phantom_qty(s, px);
@@ -490,6 +517,7 @@ private:
         }
         L->last_dec = x < L->x ? L->x - x : 0;
         L->last_book_exch = exch_ts;
+        if (L->last_dec > 0) L->last_dec_exch = exch_ts;
         L->x = x;
         L->pending_trade = 0;
         L->pending_purge = 0;
@@ -499,7 +527,8 @@ private:
             L = &state(s, px);  // uncross may grow levels_
             Qty inc = x - v;
             v_new = v;
-            if (pl.ahead_qty > 0) {
+            for (const Placement& pl : pls) {
+                if (inc <= 0 || pl.ahead_qty <= 0) continue;
                 OrderInfo own{};
                 if (eng_.get(pl.ahead_of, own) && own.side == s && own.px == px) {
                     const Qty a = pl.ahead_qty < inc ? pl.ahead_qty : inc;
@@ -594,7 +623,7 @@ private:
             const Qty v = L.v;
             ++stats_.snapshot_levels_cleared;
             stats_.snapshot_qty_cleared += v;
-            set_level(L.side, L.px, 0, L.last_book_exch, fw, Placement{});  // never grows levels_
+            set_level(L.side, L.px, 0, L.last_book_exch, fw, {});  // never grows levels_
         }
     }
 

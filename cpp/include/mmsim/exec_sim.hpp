@@ -15,6 +15,9 @@
 //   arrived). A cancelled order stays in the engine for cancel_hold_us of local time
 //   after its cancel arrived (so lagging trade prints with exch_ts < cancel_arrive can
 //   still fill it), then is removed. Fill reports carry the filling event's local_ts.
+//   Prints that would have reached an order already removed (hold expired, or cancel
+//   arrived before activation) with arrive <= exch_ts < cancel_arrive are counted as
+//   dropped prints (ring of the last 16 removed orders).
 // * A1-S3 post-only. At arrival an order that would cross the opposite best is rejected
 //   (counted, reported); it never trades as taker.
 // * A1-B3 time-weighted split. For the first depth update at our level whose window
@@ -22,6 +25,9 @@
 //   increase goes AHEAD of us (all of it if E < a; none if a <= E_prev); `Pessimistic`
 //   puts all of an in-window increase ahead. E_prev = exch_ts of the previous depth
 //   batch (stream-wide). Fills of orders that received split volume are counted.
+//   Every own order at the level gets its own placement (FIFO = id order): with
+//   desired ahead a_k, cumulative c_k = max(a_1..a_k), c_k - c_{k-1} goes directly
+//   ahead of order k (volume ahead of an earlier order is ahead of later ones too).
 // * A1-S1 cancel-position models (L3Synth): Uniform (default), Front (optimistic),
 //   Back (pessimistic). Draws keyed per market event (A1-S10).
 // * A1-B2 reconciliation on exchange time. A trade with exch_ts <= last depth exch_ts
@@ -29,9 +35,14 @@
 //   consumed again (L3Synth::apply_trade with replay 0). Its effect on our queue
 //   position is re-attributed to front-of-queue consumption: if the covering depth
 //   update was a decrease recorded while our order rested there, the uniform cancel's
-//   share that was ahead of us is replaced by front consumption (record path);
-//   otherwise the trade consumes a virtual FIFO walk (phantom ahead of us is rotated to
-//   the back, we fill once the volume ahead has traded). Callers feed every equal-
+//   share that was ahead of us is replaced by front consumption (record path: the
+//   earliest unconsumed record at the level with record exch_ts >= the trade's, then
+//   the next, while trade volume remains; one record per decrease, 32 slots, a slot
+//   is reusable once consumed, stale (> rec_horizon_us old) or its order left the
+//   level; evicting a live record is counted as rec_overflow). If no record matches but the
+//   level had a decrease with exch_ts >= the trade's (record lost), nothing is rotated
+//   (reflected_no_record). Otherwise the trade consumes a virtual FIFO walk (phantom
+//   ahead of us is rotated to the back, we fill once the volume ahead has traded). Callers feed every equal-
 //   local_ts group trades first (for_each_trades_first).
 // * A1-S2 crossing without a print. An opposite book update that reaches our resting
 //   price fills us as maker for min(our qty, crossing level qty) at our price (L3Synth
@@ -41,8 +52,12 @@
 //   the back. Gap time and scoring minutes touched are reported.
 // * Inventory hard limit: a submit whose worst case (position + all working orders on
 //   that side + this order) would exceed q_max is rejected.
-// * A1-S9 end of day: liquidate() walks the replayed phantom book for |q| as taker
-//   (taker fee per level), cost vs mid is reported.
+// * A1-S9 end of day: begin_liquidation(t) sends cancels for every order through the
+//   normal cancel latency (orders stay fillable until their cancels arrive) and stops
+//   new submits; the caller keeps feeding events, then liquidate() walks the replayed
+//   phantom book for |q| as taker (taker fee per level). Volume beyond the levels
+//   walked (shortfall) is priced liq_shortfall_penalty_bps worse than the last level.
+//   Cost vs mid is reported (M5 books it into the last 1-min return).
 //
 // Hot path: fixed own-order table (kMaxOwn), reserved report/scratch vectors; no
 // allocation per event in steady state, no exceptions, no virtual calls.
@@ -76,6 +91,8 @@ struct ExecConfig {
     FeeModel fees{};
     Qty q_max = std::numeric_limits<Qty>::max() / 4;  // |position| hard limit (lots)
     Ts cancel_hold_us = 50'000;  // local time a cancelled order stays fillable by lagging prints
+    double liq_shortfall_penalty_bps = 50.0;  // EOD shortfall beyond the walked levels
+    Ts rec_horizon_us = 1'000'000;  // A1-B2 records older than this (exch time) may be reused
     MatchingEngine::Config engine{};
     std::size_t series_reserve = 2048;
 };
@@ -90,7 +107,7 @@ struct GapRange {
 void find_reconnect_gaps(std::span<const Event> ev, std::vector<GapRange>& out);
 
 enum class ReportType : std::uint8_t { Fill = 0, Rejected, Cancelled };
-enum class RejectReason : std::uint8_t { None = 0, PostOnly, InventoryLimit, Gap, TableFull, Invalid, UnknownId };
+enum class RejectReason : std::uint8_t { None = 0, PostOnly, InventoryLimit, Gap, TableFull, Invalid, UnknownId, Liquidating };
 enum class FillSource : std::uint8_t { None = 0, Trade, Cross, Reflected, Liquidation };
 [[nodiscard]] const char* to_string(RejectReason r) noexcept;
 [[nodiscard]] const char* to_string(FillSource s) noexcept;
@@ -122,7 +139,9 @@ struct ExecStats {
     std::uint64_t fills = 0;
     Qty fill_qty = 0, fill_qty_trade = 0, fill_qty_cross = 0, fill_qty_reflected = 0, fill_qty_split = 0;
     std::uint64_t pullouts = 0, cross_requeues = 0, cross_finalised = 0;
-    std::uint64_t reflected_trades = 0, recon_records_used = 0;
+    std::uint64_t reflected_trades = 0, recon_records_used = 0, rec_overflow = 0, reflected_no_record = 0;
+    std::uint64_t dropped_prints = 0;  // prints that reached an already-removed order (A1-B1)
+    Qty dropped_print_qty = 0;
     Qty reflected_rotated_qty = 0;
     std::uint64_t splits = 0;
     Qty split_inc_qty = 0, split_ahead_qty = 0;
@@ -131,7 +150,8 @@ struct ExecStats {
     std::uint64_t gap_minutes = 0;
     std::uint64_t ineligible_fills = 0, engine_errors = 0;  // must stay 0
     Qty liq_qty = 0, liq_shortfall_qty = 0;
-    double liq_cost = 0;  // quote currency vs mid, excluding fees
+    double liq_cost = 0;     // quote currency vs mid, excluding fees (penalty included)
+    double liq_penalty = 0;  // part of liq_cost from the shortfall penalty
     double liq_fees = 0;
 };
 
@@ -157,8 +177,13 @@ public:
     void on_event(const Event& e);
     [[nodiscard]] std::span<const ExecReport> reports() const noexcept { return reports_; }
 
-    // End of day (A1-S9): cancels everything and walks the phantom book for |position|.
+    // End of day (A1-S9). begin_liquidation(t): cancels every order through the cancel
+    // latency and rejects further submits (Liquidating); keep feeding events until the
+    // cancels have arrived. liquidate(t): removes what is left (calls
+    // begin_liquidation(t) first if needed) and walks the phantom book for |position|.
+    void begin_liquidation(Ts local_ts);
     void liquidate(Ts local_ts);
+    [[nodiscard]] bool liquidating() const noexcept { return liquidating_; }
 
     // Exchange-only view (phantom liquidity; our orders excluded).
     [[nodiscard]] Px exch_best_bid() const;
@@ -199,6 +224,12 @@ private:
         Side side = Side::Bid;
         bool valid = false;
     };
+    struct Ghost {  // recently removed order (dropped-print accounting)
+        Ts arrive = 0, cancel_arrive = 0;
+        Px px = 0;
+        Side side = Side::Bid;
+        bool valid = false;
+    };
     struct Pulled {
         int slot;
         OrderId anchor;
@@ -219,6 +250,8 @@ private:
     void own_manual_fill(int slot, Qty q, Px px, FillSource src);
     [[nodiscard]] Qty phantom_ahead(const Own& o) const;
     void recompute_bounds() noexcept;
+    void add_ghost(const Own& o) noexcept;
+    void count_dropped(Side maker, Px p, Ts T, Qty q) noexcept;
 
     ExecConfig cfg_;
     MatchingEngine eng_;
@@ -229,8 +262,10 @@ private:
     std::array<Own, kMaxOwn> own_{};
     std::array<int, kMaxOwn> live_{};  // slots in insertion order
     int n_live_ = 0;
-    std::array<Rec, 8> recs_{};
-    int rec_next_ = 0;
+    std::array<Rec, 32> recs_{};
+    std::array<Ghost, 16> ghosts_{};
+    int ghost_next_ = 0;
+    bool liquidating_ = false;
     std::vector<ExecReport> reports_;
     std::vector<GapRange> gaps_;
     std::size_t gap_i_ = 0;
