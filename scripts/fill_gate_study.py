@@ -183,26 +183,30 @@ def match(sym, day):
 def audit(row):
     """Fills that the gate should have prevented, recomputed from the .sig: must be 0.
 
-    The last decision that could have cancelled an order before its fill is at T <= exch_ts - cancel latency.
+    The last decision that could have cancelled an order before its fill is at T < exch_ts - cancel latency.
+    A fill exactly one latency after a decision may also be of an order that this decision placed, so there
+    either decision may allow it.
     """
     f = fq.load_fills(OUT / "runs" / row["run_dir"] / "fills.csv")
-    f["before"] = f["position_after_lots"].shift(fill_value=0)
     f = f[f.source != "liquidation"]
     n = sig_name(row["symbol"], row["date"], row["horizon_s"], row["arm"])
     _, nodes, rec = read_sig_v3(OUT / "sig" / f"{n}.sig")
     gate = SIGNALS[n]["gates"][f"{row['extra_bps']:g}"][f"{row['keep']:g}"]
     qmax = json.loads((OUT / "runs" / row["run_dir"] / "summary.json").read_text())["sizing"]["q_max_lots"]
-    T = (f["exch_ts_us"].to_numpy() - 5001) // 100_000 * 100_000
-    i = np.minimum(np.searchsorted(rec["ts_us"], T - 100_000), len(rec) - 1)
-    fresh = rec["ts_us"][i] == T - 100_000
-    buy, px = (f["side"] == "buy").to_numpy(), f["px_ticks"].to_numpy(float)
-    mid = rec["mid_ticks"][i].astype(float)
-    dist = np.where(buy, mid - px, px - mid) / px * 1e4
-    pred = np.where(buy, fq.interpolate(nodes, rec["bid"][i], dist), fq.interpolate(nodes, rec["ask"][i], dist))
+    buy, px, exch = (f["side"] == "buy").to_numpy(), f["px_ticks"].to_numpy(float), f["exch_ts_us"].to_numpy()
     done, pos = f["local_ts_us"].to_numpy(), np.r_[0, f["position_after_lots"].to_numpy()]
-    q = pos[np.searchsorted(done, T, side="right")]  # position at T
-    reducing = np.where(buy, -q, q) > REDUCE_FRAC * qmax
-    return int((fresh & ~reducing & (pred < gate["min_net_bp"] - 1e-4)).sum()), int(reducing.sum()), len(f)
+
+    def blocked(T):
+        i = np.minimum(np.searchsorted(rec["ts_us"], T - 100_000), len(rec) - 1)
+        fresh, mid = rec["ts_us"][i] == T - 100_000, rec["mid_ticks"][i].astype(float)
+        dist = np.where(buy, mid - px, px - mid) / px * 1e4
+        pred = np.where(buy, fq.interpolate(nodes, rec["bid"][i], dist), fq.interpolate(nodes, rec["ask"][i], dist))
+        q = pos[np.searchsorted(done, T, side="right")]  # position at T
+        reducing = np.where(buy, -q, q) > REDUCE_FRAC * qmax
+        return fresh & ~reducing & (pred < gate["min_net_bp"] - 1e-4), reducing
+
+    last, reducing = blocked((exch - 5001) // 100_000 * 100_000)
+    return int((last & blocked((exch - 5000) // 100_000 * 100_000)[0]).sum()), int(reducing.sum()), len(f)
 
 
 def verdict(matched):
