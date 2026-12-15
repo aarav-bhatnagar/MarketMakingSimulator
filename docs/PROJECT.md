@@ -197,6 +197,8 @@ Modules: `latency.hpp`, `fees.hpp`, `portfolio.hpp`, `exec_sim.hpp/.cpp`, plus t
 
 Smoke run (dev day, defaults in `configs/as_default.json`, untuned, first 90 min of BTCUSDT 2024-12-01, run `20261215T012150Z_as_default_BTCUSDT_20241201`): 2,245 fills, max |q| 50 = q_max, net −319.5 USDT, of which maker fees −221.8, spread capture +11.1, inventory −108.1, EOD exit −0.7; ledger, engine and q_max checks OK. Sanity sweep on the same hour: γ = 0 → 2,500 fills, γ = 0.01 → 762 fills and max |q| 24 (larger γ reduces |q|); entry latency 0 / 5 / 50 ms → 2,254 / 2,245 / 2,013 fills (with zero *cancel* latency too, 2,227, i.e. fewer than at 5 ms, so the "zero latency fills more" check holds for entry latency only; the probable cause, fewer stale-quote fills, is untested). At 2 bps maker fee the untuned baseline loses money on this hour; tuning happens on dev/validation days only.
 
+Provenance and open checks (2026-12-15): these runs used the then-uncommitted M5 code on top of `c620c65`; their meta.json wrongly says `git_dirty: false` because the check ignored untracked files (fixed afterwards; no simulation code changed). They must be repeated from a committed build before being cited. Windows Device Guard then blocked newly built executables, so three things are not verified: the rerun from a commit, the ASan test run with `strategy_as`, and the `fill_matched` arm, which compiles but has never been run.
+
 Still pending (M6–M8):
 - the feature set and why each feature is there;
 - labels and horizon choice;
