@@ -8,6 +8,11 @@
 
 namespace mmsim {
 
+namespace {
+// Quoting stops this long before the last event (A1-S9).
+constexpr Ts kQuoteStopUs = 1'000'000;
+}  // namespace
+
 DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Event> ev, std::span<const GapRange> gaps,
                   double extra, bool flat, SigStream* sig, std::vector<FillRow>& fills, std::vector<TraceRow>* trace) {
     DayResult R;
@@ -51,15 +56,24 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
     std::int64_t led_cash = 0;
     double led_fees = 0;
     std::uint64_t consistency_fail = 0;
+    // Inventory PnL in ticks * lots: position held times each change of the mark.
+    double inv_tl = 0, inv_mark = 0;
+    const auto last_mid = [&] { return 0.5 * (static_cast<double>(last_bb) + static_cast<double>(last_ba)); };
+    const auto mark_to = [&](double m) {
+        inv_tl += static_cast<double>(led_pos) * (m - inv_mark);
+        inv_mark = m;
+    };
 
     auto handle_reports = [&]() {
         for (const ExecReport& r : sim->reports()) {
             const int si = r.side == Side::Bid ? 0 : 1;
             if (r.type == ReportType::Fill) {
+                const double fill_mid = std::isfinite(mid_before) ? mid_before : last_mid();
+                mark_to(fill_mid);  // with the position held before this fill
                 led_pos += r.side == Side::Bid ? r.qty : -r.qty;
                 led_cash += (r.side == Side::Bid ? -1 : 1) * static_cast<std::int64_t>(r.px) * r.qty;
                 led_fees += r.fee;
-                fills.push_back(FillRow{r.local_ts, r.exch_ts, r.id, r.px, r.qty, r.fee, mid_before,
+                fills.push_back(FillRow{r.local_ts, r.exch_ts, r.id, r.px, r.qty, r.fee, fill_mid,
                                         std::numeric_limits<double>::quiet_NaN(), led_pos, r.side, r.source});
                 if (r.remaining == 0 && live_id[si] == r.id) live_id[si] = 0;
             } else if (live_id[si] == r.id) {
@@ -77,7 +91,8 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
             last_ba = ba;
         }
         sigma.on_sample(T, mid, valid);
-        const double mark = 0.5 * (static_cast<double>(last_bb) + static_cast<double>(last_ba));
+        const double mark = last_mid();
+        if (quoting) mark_to(mark);
         while (pend < fills.size() && fills[pend].local_ts + rc.adverse_us <= T) fills[pend++].mid_after = mark;
         if (!quoting) {
             if (valid) {
@@ -97,12 +112,15 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
             R.q_max = strat.q_max_lots();
             R.var_at_start = sigma.var_per_s();
             R.mid_start = mid;
+            inv_mark = mid;
             quoting = true;
             R.started = true;
             R.start_ts = T;
             R.eq_start = sim->portfolio().equity_mid(bb, ba);
             sim->portfolio().sample(T, bb, ba);
-            next_sample = T + rc.pnl_us;
+            // Whole minutes even when an invalid book delayed the start. Equity is 0 before T,
+            // so the first return equals the return over its full minute.
+            next_sample = (T / rc.pnl_us + 1) * rc.pnl_us;
         } else if (T >= next_sample) {
             sim->portfolio().sample(T, last_bb, last_ba);
             if (!sim->consistent()) ++consistency_fail;
@@ -110,7 +128,7 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
         }
         // End of day (A1-S9): stop quoting 1 s before the last event, so that the closing
         // cancels go through the cancel latency while events are still replayed.
-        if (quoting && T >= ev.back().local_ts_us - 1'000'000) {
+        if (quoting && T >= ev.back().local_ts_us - kQuoteStopUs) {
             if (!sim->liquidating()) sim->begin_liquidation(T);
             live_id[0] = live_id[1] = 0;
             return;
@@ -134,17 +152,22 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
             }
         }
         const QuoteTarget tg = strat.target(mid, bb, ba, sigma.var_per_s(), pos, signal_ticks);
+        // Both sides' cancels go out before any submit (shared message FIFO).
+        const Px want_px[2] = {tg.bid, tg.ask};
+        bool place[2];
         for (int si = 0; si < 2; ++si) {
-            const Side side = si == 0 ? Side::Bid : Side::Ask;
-            const bool want = si == 0 ? tg.bid_on : tg.ask_on;
-            const Px px = si == 0 ? tg.bid : tg.ask;
-            const SideAction act = strat.side_action(want, px, live_id[si] != 0, live_px[si], live_ts[si], T);
-            if (act == SideAction::None || act == SideAction::Keep) continue;
+            const SideAction act = strat.side_action(si == 0 ? tg.bid_on : tg.ask_on, want_px[si], live_id[si] != 0,
+                                                     live_px[si], live_ts[si], T);
             if (act == SideAction::Cancel || act == SideAction::Replace) {
                 sim->cancel(T, live_id[si]);
                 live_id[si] = 0;
             }
-            if (act == SideAction::Cancel) continue;
+            place[si] = act == SideAction::Place || act == SideAction::Replace;
+        }
+        for (int si = 0; si < 2; ++si) {
+            if (!place[si]) continue;
+            const Side side = si == 0 ? Side::Bid : Side::Ask;
+            const Px px = want_px[si];
             // hard limit, worst case: every working order on this side (incl. cancels in
             // flight, which can still fill) plus the new one
             const Qty exposure = side == Side::Bid ? pos : -pos;
@@ -165,7 +188,7 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
     auto on_grid = [&](Ts T) {
         decide(T);
         if (!trace || !quoting) return;
-        const double mark = 0.5 * (static_cast<double>(last_bb) + static_cast<double>(last_ba));
+        const double mark = last_mid();
         trace->push_back(TraceRow{T, mark, sim->portfolio().equity(mark) - R.eq_start, sim->portfolio().position(),
                                   live_id[0] != 0 ? live_px[0] : kNoBid, live_id[1] != 0 ? live_px[1] : kNoAsk});
     };
@@ -203,7 +226,8 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
             last_ba = ba;
         }
     }
-    const double final_mid = 0.5 * (static_cast<double>(last_bb) + static_cast<double>(last_ba));
+    const double final_mid = last_mid();
+    if (R.started) mark_to(final_mid);
     for (; pend < fills.size(); ++pend) fills[pend].mid_after = final_mid;
     R.eq_pre_eod = sim->portfolio().equity_mid(last_bb, last_ba);
     R.pos_pre_eod = sim->portfolio().position();
@@ -211,7 +235,12 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
     sim->liquidate(t_end);
     handle_reports();
     for (; pend < fills.size(); ++pend) fills[pend].mid_after = final_mid;
-    if (R.started) sim->portfolio().sample(t_end, last_bb, last_ba);
+    if (R.started) {
+        // A short tail is merged into the previous interval (never into the start sample).
+        const auto& s = sim->portfolio().series();
+        if (s.size() >= 2 && t_end - s.back().ts < rc.pnl_us - kQuoteStopUs) sim->portfolio().drop_last_sample();
+        sim->portfolio().sample(t_end, last_bb, last_ba);
+    }
     R.eq_final = sim->portfolio().equity_mid(last_bb, last_ba);
 
     // Decomposition from the fill rows (quote currency):
@@ -231,6 +260,10 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
             R.maker_fees += f.fee;
         }
     }
+    R.inventory_pnl = inv_tl * unit;
+    const double pnl = R.eq_final - R.eq_start;
+    R.decomp_error = R.spread_capture + R.inventory_pnl - R.maker_fees - R.liq_cost - R.liq_fees - pnl;
+    R.decomp_ok = std::fabs(R.decomp_error) <= 1e-6 * (1.0 + std::fabs(pnl) + std::fabs(sim->portfolio().fees()));
     R.st = sim->stats();
     R.ss = sim->synth_stats();
     R.pf = sim->portfolio();

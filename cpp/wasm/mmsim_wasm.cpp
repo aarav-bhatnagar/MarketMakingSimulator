@@ -121,8 +121,7 @@ int mm_run(const double* p) {
     if (!r.started) return fail("the warm-up is longer than the slice");
 
     const double pnl = r.eq_final - r.eq_start;
-    const double inventory = pnl + r.maker_fees + r.liq_cost + r.liq_fees - r.spread_capture;
-    g_summary = {num(r.started), num(r.start_ts), num(r.end_ts), pnl, r.spread_capture, inventory, r.maker_fees,
+    g_summary = {num(r.started), num(r.start_ts), num(r.end_ts), pnl, r.spread_capture, r.inventory_pnl, r.maker_fees,
                  r.liq_cost, r.liq_fees, r.adverse, num(r.maker_fills), num(r.maker_qty),
                  num(r.pf.max_abs_position()), num(r.size), num(r.q_max), r.kfit.k, r.k_used, num(r.kfit.ok),
                  r.var_at_start, r.median_touch, r.mid_start, num(r.decisions), num(r.signal_decisions),

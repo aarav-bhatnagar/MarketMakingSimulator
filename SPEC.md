@@ -274,6 +274,9 @@ Everything is configurable. These are the defaults:
   - Inventory: a side is withdrawn when one more fill would put |q| over q_max (`q_max_units`·q_unit); a new order is also blocked unless position + every working order on that side (incl. cancels in flight) + the order ≤ q_max, so max |q| ≤ q_max always holds.
   - Spread capture uses the exchange mid before the filling `local_ts` group; adverse selection uses the mid at the first grid time ≥ fill + 1 s.
   - ML hook: `signal_ticks` = ŝ·s/tick, so `r' = r + α·signal_ticks` is the formula above in ticks. Spread skew adds β·|signal_ticks| to the ask when the signal is positive and to the bid when it is negative.
+  - Message order: at each decision the cancels of both sides are sent before any submit. All our messages share one FIFO (an arrival is never earlier than the previous message's), so otherwise a slow submit on one side would delay the other side's cancel. A submit can still delay a cancel of a later decision when `entry_latency` exceeds `cancel_latency` by more than `decision_ms`. Latency sweeps therefore move entry and cancel latency **together**.
+  - 1-min series: samples fall on whole minutes. If the book is invalid at the warm-up end, quoting starts at the first valid grid time and the next sample is the next whole minute (equity is 0 before the start). At the end of the day, a tail shorter than 59 s after the last whole-minute sample is merged into the previous interval, so the exit cost is always inside a return of at least 59 s.
+  - Decomposition check: inventory PnL is accumulated during the run as Σ position × Δmid over every grid step and fill, not as a residual. `spread capture + inventory − maker fees − exit cost` must equal the equity change within 1e-6·(1 + |PnL| + |fees|); otherwise `mmsim` exits with code 3.
 
 **AS + ML:**
 
@@ -333,15 +336,19 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
 
 - **Dev days.** Days `d_1 … d_4` of each symbol are never test days. All development (fill debugging, feature choice, `h`, grids, `q_max`, order size, σ half-life, τ, the k method, model latency) uses only those days.
 - **Pre-registration.** Before the first test-day run, `configs/prereg.json` is frozen and its hash is recorded in every run dir. It lists the day list, the primary configuration, the grids, the model latency, order size, `q_max`, the k method and the primary metric.
-- **Primary comparison.** Exactly one comparison carries the headline claim and its CI: h = 1 s, full features, LightGBM, no spread skew, base fees, 5 ms entry latency. Every ablation is secondary and reported with Holm-adjusted p-values or without significance language. The site's parameter explorer is labelled "test-day sensitivity, not used for selection".
+- **Primary comparison.** Exactly one comparison carries the headline claim and its CI: h = 1 s, full features, LightGBM, no spread skew, base fees, 5 ms entry latency. Every ablation is secondary and reported with Holm-adjusted p-values or without significance language. The site's results explorer is labelled "test-day sensitivity, not used for selection".
 - **Test ledger.** `results/test_ledger.jsonl` gets a line every time a test day is simulated, including re-runs after bug fixes. The README reports the count.
+- **Enforcement in `mmsim`** (`cpp/apps/day_guard.hpp`). The symbol and date come from the `.evt` header, never the file name.
+  - Runs without a pre-registration: the dev days of BTCUSDT and ETHUSDT (2024-12-01, 2025-01-01, 2025-02-01, 2025-03-01), and the generated demo market (exactly symbol `SYNTHETIC`, date 20000101), which is neither a dev day nor a test day.
+  - Any other symbol or date is refused (exit code 5) unless `--prereg FILE` names a JSON object with `"frozen": true`, the keys `test_days` (`{"BTCUSDT": [20250401, ...], ...}`), `primary_config`, `grids`, `model_latency_us`, `order_notional`, `q_max_units`, `k_method` and `primary_metric`, and this symbol and date in `test_days`. Its SHA-256 goes into `meta.json` and every ledger line. `mmsim` does not check that the run's parameters match the file; the ledger line holds the full config for that audit.
+  - One ledger line is appended **before** every `run_day`, including each `fill_matched` search step, so aborted runs count too. If the line cannot be written, the run is refused. The path is relative to the working directory, and `results/` must exist.
 - `backtest-auditor` must review any change to features, labels, splits, fills or metrics.
 
 ## 8. Metrics and statistics
 
 - **PnL:** net of fees, mark-to-mid equity sampled every 1 minute of local time. Returns are 1-min equity changes in USDT, which is scale-free for Sharpe.
 - **Sharpe:** `mean / std · √525600` (365-day annualization) over the concatenated 1-min PnL changes of all test days. A Lo (2002) autocorrelation-adjusted figure and the per-day Sharpe are reported next to it.
-- **Tuning objective (A1-B6).** Validation-day selection maximises **mean net PnL per minute subject to a minimum fill count**, not Sharpe, because a strategy with negative edge "improves" its Sharpe by trading less. Every arm reports a PnL decomposition: spread capture, adverse selection (1 s), fees, inventory PnL and the end-of-day exit cost. Two controls are always reported: a **flat** (no trading) arm and a **fill-matched** AS arm whose spread is widened until its fill count equals the ML arm's. The claim states plainly if X and Y are negative.
+- **Tuning objective (A1-B6).** Validation-day selection maximises **mean net PnL per minute subject to a minimum fill count**, not Sharpe, because a strategy with negative edge "improves" its Sharpe by trading less. Every arm reports a PnL decomposition: spread capture, adverse selection (1 s), fees, inventory PnL and the end-of-day exit cost. Two controls are always reported: a **flat** (no trading) arm and a **fill-matched** AS arm whose spread is widened until its fill count matches the ML arm's within `fill_matched.tolerance` (default 1%, at least 1 fill). `summary.json` reports `matched`, the status and the achieved count. If unwidened AS already has ≤ target fills, or the search is capped, non-monotone or out of iterations without a match, the arm is flagged and `mmsim` exits with code 4; such a run is not a valid control. The claim states plainly if X and Y are negative.
 - **Sample size (A1-S8).** Test days are `d_5 … d_12`: 8 per symbol, 16 symbol-days. BTC and ETH on the same date are not independent, so a pooled bootstrap resamples calendar days jointly for both symbols. Notional order size is fixed, so price level does not weight days (A1-N6).
 - **Also reported:** total net PnL, PnL per day, fill count, maker fill ratio, average spread captured, inventory stats (mean |q|, time at limit), max drawdown, and adverse selection (mid move 1 s after fill).
 - **Bootstrap:** a stationary block bootstrap (Politis–Romano 1994), 10,000 resamples, with mean block length from the Politis–White (2004) automatic selector. Blocks never span two days.
@@ -365,14 +372,18 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
 **A — static site (main deliverable).** Built with React + TS + Vite and deployed to GitHub Pages via Actions; `base = /MarketMakingSimulator/`.
 
 - **Results:** headline Sharpe with CI bars, ΔSharpe CI, cumulative PnL per test day, inventory histogram, ablation table, and the bench numbers.
-- **Replay theater:**
+- **Published market data is synthetic.** The Tardis terms (clause 9.2, sample data included) forbid passing on recorded data, reformatted data included, and clause 9.5(b) forbids publishing a model trained on it or access to one. The site therefore ships no recorded order book, trade or `.sig` data. The demo (C) and the replay theater run on the synthetic market of `python/mmml/synth_market.py`, and say so. Charts and statistics of the study are allowed (clause 9.3). The site build fails if its market data is not the synthetic one (`site/scripts/check-demo.mjs`).
+- **Replay theater** (on the synthetic market, never on recorded days):
   - a canvas order-book heatmap (price × time, intensity = size);
   - our bid/ask quotes as lines and fills as markers;
   - an inventory and PnL strip;
   - play, pause, scrub and speed controls;
   - an AS ↔ AS+ML toggle on the same clip.
   - Clips are 2–5 min, recorded by `mmsim --record`.
-- **Parameter explorer:** sliders pick from a precomputed grid (entry latency × γ × maker fee × α) and show the resulting Sharpe and PnL.
+- **Results explorer (M10, needs the tuned strategy and real runs):** sliders pick from a precomputed grid of real runs (entry latency × γ × maker fee × α) and show the resulting Sharpe and PnL. Rules, which also apply to every other published result:
+  - charts and statistics come from logged runs only, and every chart cites its run ID;
+  - any published time series is aggregated to 10 minutes or longer, with points at least 10 minutes apart;
+  - no event-level data, fills, quotes or model files are published.
 - **Methodology:** the assumptions from §5 and §7, the limitations, and the data caveat.
 
 **Data contract:** `python/mmml/export_site.py` writes `site/public/data/`:
@@ -384,10 +395,10 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
 The schema is defined in `site/src/data/types.ts` and kept in sync with the exporter.
 
 **C — core (M11), the interactive demo.** An Emscripten build of the engine core (matching engine, execution sim and AS strategy) to `mmsim.wasm`, loaded by the site.
-- It runs a bundled ~10-min BTC slice, plus the precomputed LightGBM signal for that slice, entirely in the browser.
+- It runs a bundled 16-minute synthetic market, plus a signal computed from its book by a stated imbalance formula (not a LightGBM output), entirely in the browser.
 - Visitors change γ, order latency, maker fee and α with sliders. The sim re-runs in about a second and the heatmap, quotes, fills, inventory and PnL update.
 - A live events/s counter shows the engine's speed on the visitor's own machine.
-- It is labelled "single slice, illustrative". The scientific result stays the precomputed walk-forward study (A).
+- It is labelled as a synthetic market whose results are not evidence of performance. The scientific result stays the precomputed walk-forward study (A).
 
 **Two roles:**
 - the **static site (A)** shows the most impressive, rigorously produced results;
@@ -449,8 +460,8 @@ Commit and push to `origin/main` at the completion of each milestone. The front-
   - `backtest-auditor` review is passed.
 - [ ] **M8 Statistics + report.** `bootstrap.py` (tested against known cases, e.g. an i.i.d. normal Sharpe CI), `report.py`. *Accept:* the headline table with CIs and the ablations (h = 1 s / 5 s, OBI-only vs full features, linear regression vs LightGBM, spread-skew on/off, fee scenarios, latency sweep).
 - [ ] **M9 Perf + README.** Profile and optimise the L2 book, the matching engine and the event loop. Fill the README with the benchmark table (events/s, orders/s, p50/p99 per op, before/after), the design decisions and the Sharpe results (with run IDs).
-- [ ] **M10 Site with real results.** `export_site.py`, real replay clips from `mmsim --record`, real Results, ablations and benchmark charts, Parameter explorer (precomputed grid), screenshots and a replay GIF in the README. *Accept:* the public URL loads, the numbers match `results/summary`, and clips play smoothly at 60 fps.
-- [ ] **M11 WASM interactive demo (core; starts as soon as M5 lands).** Emscripten build target for the core, a bundled slice + signal, a JS↔WASM API (run(config) → series), and the "Try it" section wired to live sliders. *Accept:*
+- [ ] **M10 Site with real results.** `export_site.py`, replay clips from `mmsim --record` on the synthetic market (§10), real Results, ablations and benchmark charts, Results explorer (precomputed grid, under the publication rules of §10), screenshots and a replay GIF in the README. *Accept:* the public URL loads, the numbers match `results/summary`, and clips play smoothly at 60 fps.
+- [ ] **M11 WASM interactive demo (core; starts as soon as M5 lands).** Emscripten build target for the core, a bundled synthetic market + imbalance signal (§10), a JS↔WASM API (run(config) → series), and the "Try it" section wired to live sliders. *Accept:*
   - the results match the native `mmsim` on the same slice and config, bit-exact or within a stated tolerance;
   - a re-run takes under about 2 s on a laptop;
   - the bundle is under about 15 MB compressed;

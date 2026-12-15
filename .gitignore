@@ -21,6 +21,7 @@ __pycache__/
 results/*
 !results/.gitkeep
 !results/summary/
+!results/test_ledger.jsonl
 
 # site
 site/node_modules/

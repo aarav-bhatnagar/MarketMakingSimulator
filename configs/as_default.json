@@ -38,6 +38,7 @@
   },
   "fill_matched": {
     "target_fills": 0,
+    "tolerance": 0.01,
     "max_iter": 12,
     "max_extra_ticks": 4096.0
   }

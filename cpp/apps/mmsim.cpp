@@ -4,14 +4,23 @@
 // pnl_1min.csv, fills.csv, summary.json.
 //
 // usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME]
-//              [--sig FILE] [--set /json/pointer=value]...
+//              [--sig FILE] [--prereg FILE] [--set /json/pointer=value]...
 //   --minutes N : only the first N minutes of the day's local time (warm-up included)
 //   --sig FILE  : .sig of the same day and symbol (AS + ML); required when alpha or beta != 0
+//   --prereg    : frozen pre-registration (configs/prereg.json, SPEC §7.1); required for
+//                 any .evt whose header is not a dev day (d1-d4 of BTCUSDT, ETHUSDT) or
+//                 the generated demo market (SYNTHETIC 20000101).
+//                 Every run_day on such a day first appends a line to
+//                 results/test_ledger.jsonl (relative to the working directory).
 //   --set       : override a config value, e.g. --set /as/gamma=0.01 (value parsed as JSON)
 //
 // Arms (SPEC §8): "as" (the baseline), "flat" (no trading control) and "fill_matched"
 // (AS with both quotes widened by extra_half_spread_ticks, bisected until its maker
-// fill count matches fill_matched.target_fills).
+// fill count is within fill_matched.tolerance of fill_matched.target_fills).
+//
+// Exit codes: 0 ok, 1 I/O or input error, 2 usage or config error, 3 a run check failed,
+// 4 fill_matched found no match (the run directory is written and flagged), 5 test day
+// refused.
 //
 // The day loop itself (timeline, warm-up, liquidation) is run_day in mmsim/backtest.hpp.
 #include <algorithm>
@@ -32,9 +41,11 @@
 #include <nlohmann/json.hpp>
 
 #include "app_util.hpp"
+#include "day_guard.hpp"
 #include "sha256.hpp"
 #include "mmsim/backtest.hpp"
 #include "mmsim/event_reader.hpp"
+#include "mmsim/fill_match.hpp"
 #include "mmsim/sig_file.hpp"
 #include "mmsim/version.hpp"
 
@@ -45,6 +56,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr Ts kMin = kMinuteUs;
+constexpr const char* kLedgerPath = "results/test_ledger.jsonl";
 
 json default_config() {
     return json{
@@ -83,15 +95,13 @@ json default_config() {
           {"alpha", 0.0},
           {"beta", 0.0},
           {"extra_half_spread_ticks", 0.0}}},
-        {"fill_matched", {{"target_fills", 0}, {"max_iter", 12}, {"max_extra_ticks", 4096.0}}}};
+        {"fill_matched", {{"target_fills", 0}, {"tolerance", 0.01}, {"max_iter", 12}, {"max_extra_ticks", 4096.0}}}};
 }
 
 struct RunCfg : DayConfig {
     std::string name, arm;
     std::uint64_t seed = 1;
-    std::uint64_t target_fills = 0;
-    int fm_max_iter = 12;
-    double fm_max_extra = 4096.0;
+    FillMatchConfig fm;
 };
 
 bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
@@ -155,9 +165,19 @@ bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
             return false;
         }
         const json& f = j.at("fill_matched");
-        c.target_fills = f.at("target_fills").get<std::uint64_t>();
-        c.fm_max_iter = f.at("max_iter").get<int>();
-        c.fm_max_extra = f.at("max_extra_ticks").get<double>();
+        c.fm.target = f.at("target_fills").get<std::uint64_t>();
+        c.fm.tolerance = f.at("tolerance").get<double>();
+        c.fm.max_iter = f.at("max_iter").get<int>();
+        c.fm.max_extra = f.at("max_extra_ticks").get<double>();
+        c.fm.start_extra = c.as.extra_half_spread_ticks;
+        if (!(c.fm.tolerance >= 0 && c.fm.tolerance < 1)) {
+            err = "fill_matched.tolerance must be in [0, 1)";
+            return false;
+        }
+        if (c.arm == "fill_matched" && c.fm.target == 0) {
+            err = "fill_matched needs fill_matched.target_fills > 0";
+            return false;
+        }
     } catch (const std::exception& ex) {
         err = ex.what();
         return false;
@@ -236,7 +256,6 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
     const double pnl = R.eq_final - R.eq_start;
     const ExecStats& st = R.st;
     const double fq = st.fill_qty > 0 ? static_cast<double>(st.fill_qty) : 1.0;
-    const double inventory_pnl = pnl + R.maker_fees + R.liq_cost + R.liq_fees - R.spread_capture;
     const double unit = hdr.tick_size * hdr.lot_size;
     return json{
         {"symbol", std::string(hdr.symbol, strnlen(hdr.symbol, sizeof hdr.symbol))},
@@ -274,7 +293,8 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
          {{"net", pnl},
           {"before_eod", R.eq_pre_eod - R.eq_start},
           {"spread_capture", R.spread_capture},
-          {"inventory", inventory_pnl},
+          {"inventory", R.inventory_pnl},
+          {"decomposition_error", R.decomp_error},
           {"maker_fees", R.maker_fees},
           {"eod_exit_cost", R.liq_cost + R.liq_fees},
           {"eod_walk_cost", R.liq_cost},
@@ -310,6 +330,7 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
          {{"ledger_ok", R.ledger_ok},
           {"engine_ok", R.engine_ok},
           {"qmax_ok", R.qmax_ok},
+          {"decomposition_ok", R.decomp_ok},
           {"final_position_lots", R.pf.position()},
           {"liq_shortfall_lots", st.liq_shortfall_qty}}}};
 }
@@ -319,12 +340,12 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr,
-                     "usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME] [--sig FILE] [--set /ptr=json]...\n");
+                     "usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME] [--sig FILE] [--prereg FILE] [--set /ptr=json]...\n");
         return 2;
     }
     const std::string cfg_path = argv[1], evt_path = argv[2];
     long long minutes = 0;
-    std::string out_root = "results/runs", name_override, sig_path;
+    std::string out_root = "results/runs", name_override, sig_path, prereg_path;
     std::vector<std::pair<std::string, std::string>> sets;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
@@ -337,6 +358,7 @@ int main(int argc, char** argv) {
         else if (a == "--out") out_root = v;
         else if (a == "--name") name_override = v;
         else if (a == "--sig") sig_path = v;
+        else if (a == "--prereg") prereg_path = v;
         else if (a == "--set") {
             const auto eq = v.find('=');
             if (eq == std::string::npos || v.empty() || v[0] != '/') {
@@ -389,6 +411,16 @@ int main(int argc, char** argv) {
         return 1;
     }
     const EvtHeader hdr = rd.header();
+    const std::string sym(hdr.symbol, strnlen(hdr.symbol, sizeof hdr.symbol));
+    const bool test_day = app::is_guarded_day(sym, hdr.date);
+    app::Prereg prereg;
+    if (test_day) {
+        if (prereg_path.empty()) err = "no --prereg file given";
+        if (prereg_path.empty() || !app::load_prereg(prereg_path, sym, hdr.date, prereg, err)) {
+            std::fprintf(stderr, "refused: %s %u is not a dev day (SPEC 7.1): %s\n", sym.c_str(), hdr.date, err.c_str());
+            return 5;
+        }
+    }
     std::vector<Event> ev;
     ev.reserve(minutes > 0 ? std::min<std::size_t>(hdr.n_events, static_cast<std::size_t>(minutes) * 3'000'000)
                            : static_cast<std::size_t>(hdr.n_events));
@@ -418,8 +450,7 @@ int main(int argc, char** argv) {
     SigStream sig_stream;
     SigStream* sig = nullptr;
     if (!sig_path.empty()) {
-        if (!load_sig_file(sig_path, rc.exec.latency.model_us, hdr.date,
-                           std::string_view(hdr.symbol, strnlen(hdr.symbol, sizeof hdr.symbol)), sig_stream, err)) {
+        if (!load_sig_file(sig_path, rc.exec.latency.model_us, hdr.date, sym, sig_stream, err)) {
             std::fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }
@@ -429,50 +460,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // Run the arm.
-    std::vector<FillRow> fills;
-    double extra = rc.as.extra_half_spread_ticks;
-    json fm_log = json::array();
-    DayResult R;
-    if (rc.arm == "fill_matched") {
-        if (rc.target_fills == 0) {
-            std::fprintf(stderr, "fill_matched needs fill_matched.target_fills > 0\n");
-            return 2;
-        }
-        // Fill count falls as the quotes widen: bracket, then bisect; keep the closest.
-        auto run_at = [&](double x) {
-            DayResult r = run_day(rc, hdr, ev, gaps, x, false, sig, fills);
-            fm_log.push_back({{"extra_half_spread_ticks", x}, {"fills", r.maker_fills}});
-            return r.maker_fills;
-        };
-        auto dist = [&](std::uint64_t f) { return f > rc.target_fills ? f - rc.target_fills : rc.target_fills - f; };
-        double lo = rc.as.extra_half_spread_ticks, hi = lo + 1.0;
-        std::uint64_t f_lo = run_at(lo);
-        double best = lo;
-        std::uint64_t best_d = dist(f_lo);
-        if (f_lo > rc.target_fills) {
-            std::uint64_t f_hi = run_at(hi);
-            while (f_hi > rc.target_fills && hi < rc.fm_max_extra) {
-                lo = hi;
-                hi *= 2;
-                f_hi = run_at(hi);
-            }
-            if (dist(f_hi) < best_d) best = hi, best_d = dist(f_hi);
-            for (int it = 0; it < rc.fm_max_iter && best_d > 0; ++it) {
-                const double m = 0.5 * (lo + hi);
-                const std::uint64_t f = run_at(m);
-                if (dist(f) < best_d) best = m, best_d = dist(f);
-                (f > rc.target_fills ? lo : hi) = m;
-            }
-        }
-        extra = best;
-    }
-    const auto w0 = std::chrono::steady_clock::now();
-    R = run_day(rc, hdr, ev, gaps, extra, rc.arm == "flat", sig, fills);
-    const double wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
-
-    // Run directory.
-    const std::string sym(hdr.symbol, strnlen(hdr.symbol, sizeof hdr.symbol));
+    // Run directory (created first, so that ledger lines can name it).
     const std::string run_id = utc_stamp("%Y%m%dT%H%M%SZ") + "_" + rc.name + "_" + sym + "_" + std::to_string(hdr.date);
     fs::path dir = fs::path(out_root) / run_id;
     for (int k = 2; fs::exists(dir); ++k) dir = fs::path(out_root) / (run_id + "_" + std::to_string(k));
@@ -482,6 +470,50 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot create %s\n", dir.string().c_str());
         return 1;
     }
+    const std::string git_commit = run_cmd("git rev-parse HEAD 2>NUL");
+
+    // Run the arm. Every simulation goes through simulate(), which writes the ledger line
+    // of a test day before the run, so an aborted run is counted too.
+    std::vector<FillRow> fills;
+    DayResult R;
+    double extra = rc.as.extra_half_spread_ticks, wall_s = 0;
+    int n_sims = 0;
+    auto simulate = [&](double x, const char* purpose) {
+        if (test_day) {
+            const json line{{"utc", utc_stamp("%Y-%m-%dT%H:%M:%SZ")},
+                            {"symbol", sym},
+                            {"date", hdr.date},
+                            {"run_id", dir.filename().string()},
+                            {"arm", rc.arm},
+                            {"purpose", purpose},
+                            {"sim_index", n_sims},
+                            {"extra_half_spread_ticks", x},
+                            {"minutes_limit", minutes},
+                            {"sig", sig_path},
+                            {"config", cfg},
+                            {"prereg_sha256", prereg.sha256},
+                            {"git_commit", git_commit}};
+            if (!app::append_ledger(kLedgerPath, line, err)) {
+                std::fprintf(stderr, "refused: %s\n", err.c_str());
+                std::exit(5);
+            }
+        }
+        ++n_sims;
+        const auto w0 = std::chrono::steady_clock::now();
+        R = run_day(rc, hdr, ev, gaps, x, rc.arm == "flat", sig, fills);
+        wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
+        extra = x;
+        return R.maker_fills;
+    };
+    FillMatchResult fm;
+    const bool is_fm = rc.arm == "fill_matched";
+    if (is_fm) {
+        fm = match_fills(rc.fm, [&](double x) { return simulate(x, "fill_matched_search"); });
+        if (extra != fm.extra) simulate(fm.extra, "fill_matched_final");  // report the closest one
+    } else {
+        simulate(extra, "run");
+    }
+
     std::ofstream(dir / "config.json") << cfg.dump(2) << '\n';
 
     bool from_cache = false;
@@ -489,12 +521,18 @@ int main(int argc, char** argv) {
     json meta{{"run_id", dir.filename().string()},
               {"created_utc", utc_stamp("%Y-%m-%dT%H:%M:%SZ")},
               {"engine_version", std::string(version())},
-              {"git_commit", run_cmd("git rev-parse HEAD 2>NUL")},
+              {"git_commit", git_commit},
               {"git_dirty", !run_cmd("git status --porcelain 2>NUL").empty()},
               {"config_path", cfg_path},
               {"minutes_limit", minutes},
+              {"test_day", test_day},
+              {"simulations", n_sims},
               {"inputs",
                {{"evt", {{"path", fs::absolute(evt_path).string()}, {"bytes", fs::file_size(evt_path, ec)}, {"sha256", evt_hash}}}}}};
+    if (test_day) {
+        meta["prereg"] = {{"path", fs::absolute(prereg.path).string()}, {"sha256", prereg.sha256}};
+        meta["test_ledger"] = fs::absolute(kLedgerPath).string();
+    }
     if (sig)
         meta["inputs"]["sig"] = {{"path", fs::absolute(sig_path).string()},
                                  {"sha256", app::sha256_file(sig_path)},
@@ -541,7 +579,19 @@ int main(int argc, char** argv) {
     }
     json summ = summary_json(rc, hdr, R, ev.size(), extra, wall_s);
     summ["run_id"] = dir.filename().string();
-    if (rc.arm == "fill_matched") summ["fill_matched"] = {{"target_fills", rc.target_fills}, {"search", fm_log}};
+    if (is_fm) {
+        json search = json::array();
+        for (const FillMatchEval& e : fm.evals)
+            search.push_back({{"extra_half_spread_ticks", e.extra}, {"fills", e.fills}});
+        summ["fill_matched"] = {{"matched", fm.matched()},
+                                {"status", to_string(fm.status)},
+                                {"target_fills", rc.fm.target},
+                                {"achieved_fills", fm.fills},
+                                {"allowed_diff", fm.allowed_diff},
+                                {"tolerance", rc.fm.tolerance},
+                                {"monotone", fm.monotone},
+                                {"search", search}};
+    }
     std::ofstream(dir / "summary.json") << summ.dump(2) << '\n';
 
     const json& p = summ["pnl"];
@@ -555,8 +605,13 @@ int main(int argc, char** argv) {
                 (unsigned long long)R.maker_fills, (long long)R.maker_qty, (long long)R.pf.max_abs_position(),
                 p["net"].get<double>(), p["spread_capture"].get<double>(), p["inventory"].get<double>(),
                 p["maker_fees"].get<double>(), p["eod_exit_cost"].get<double>(), p["adverse_selection_1s"].get<double>());
-    std::printf("checks: ledger %s  engine %s  qmax %s  rej_post_only=%llu  out=%s\n", R.ledger_ok ? "OK" : "DRIFT",
-                R.engine_ok ? "OK" : "FAIL", R.qmax_ok ? "OK" : "FAIL", (unsigned long long)R.st.rej_post_only,
+    std::printf("checks: ledger %s  engine %s  qmax %s  decomposition %s  rej_post_only=%llu  out=%s\n", R.ledger_ok ? "OK" : "DRIFT",
+                R.engine_ok ? "OK" : "FAIL", R.qmax_ok ? "OK" : "FAIL", R.decomp_ok ? "OK" : "FAIL", (unsigned long long)R.st.rej_post_only,
                 dir.string().c_str());
-    return R.ledger_ok && R.engine_ok && R.qmax_ok && R.pf.position() == 0 ? 0 : 3;
+    if (is_fm)
+        std::printf("fill_matched: %s  target=%llu  achieved=%llu  allowed_diff=%llu  extra=%.4f ticks  simulations=%d\n",
+                    to_string(fm.status), (unsigned long long)rc.fm.target, (unsigned long long)fm.fills,
+                    (unsigned long long)fm.allowed_diff, fm.extra, n_sims);
+    if (!(R.ledger_ok && R.engine_ok && R.qmax_ok && R.decomp_ok && R.pf.position() == 0)) return 3;
+    return is_fm && !fm.matched() ? 4 : 0;
 }

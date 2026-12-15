@@ -1,6 +1,6 @@
 #pragma once
 // Compact lossless container for a short .evt slice (browser demo, SPEC §10 C), written by
-// python/mmml/export_slice.py. Standard C++ only; errors are values, every read is bounds
+// python/mmml/synth_market.py. Standard C++ only; errors are values, every read is bounds
 // checked, and a decoded slice is byte-identical to the original events.
 //
 //   char[8]  magic "MMSLC001"

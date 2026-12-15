@@ -1,10 +1,13 @@
+#include <algorithm>
 #include <cstring>
+#include <span>
 #include <vector>
 
 #include <doctest/doctest.h>
 
 #include "mmsim/backtest.hpp"
 #include "mmsim/evt_slice.hpp"
+#include "mmsim/fill_match.hpp"
 #include "mmsim/event_reader.hpp"
 #include "mmsim/synth.hpp"
 
@@ -160,4 +163,229 @@ TEST_CASE("backtest: empty input and corrupt slices are refused") {
     bad.pop_back();
     CHECK_FALSE(decode_slice(bad, out, ev).empty());
     CHECK_FALSE(decode_slice({}, out, ev).empty());
+}
+
+namespace {
+
+// The synthetic day with its time axis stretched (feed lags kept), long enough for several
+// scoring minutes; no reconnect snapshots.
+std::vector<Event> long_day(int stretch = 6) {
+    SynthConfig s;
+    s.n_events = 300'000;
+    s.p_jump = 0;
+    s.p_reconnect = 0;
+    auto ev = make_synthetic_events(s);
+    const Ts t0 = ev.front().local_ts_us;
+    for (Event& e : ev) {
+        const Ts lag = e.local_ts_us - e.exch_ts_us;
+        e.local_ts_us = t0 + (e.local_ts_us - t0) * stretch;
+        e.exch_ts_us = e.local_ts_us - lag;
+    }
+    return ev;
+}
+
+DayResult run(const DayConfig& c, const std::vector<Event>& ev, std::vector<FillRow>& f,
+              std::vector<TraceRow>* tr = nullptr, std::span<const GapRange> gaps = {}) {
+    const EvtHeader h = make_evt_header(kDate, "TEST", 0.1, 0.001, ev.size());
+    return run_day(c, h, ev, gaps, 0.0, false, nullptr, f, tr);
+}
+
+void cut_after(std::vector<Event>& ev, Ts t) {
+    std::erase_if(ev, [t](const Event& e) { return e.local_ts_us > t; });
+}
+
+}  // namespace
+
+TEST_CASE("backtest: changing future events does not change earlier decisions") {
+    const auto ev = long_day();
+    std::vector<FillRow> f1, f2;
+    std::vector<TraceRow> t1, t2;
+    const DayConfig c = day_cfg();
+    const DayResult a = run(c, ev, f1, &t1);
+    REQUIRE(a.started);
+    const Ts cut = (a.start_ts + a.end_ts) / 2 / c.step_us * c.step_us;
+    auto alt = ev;  // same timestamps, different book sizes and trade prints after `cut`
+    for (Event& e : alt)
+        if (e.local_ts_us > cut) e.qty_lots = e.qty_lots * 3 + (e.is_trade() ? 200 : 0);
+    run(c, alt, f2, &t2);
+    REQUIRE(t1.size() == t2.size());
+    bool later_differs = false;
+    for (std::size_t i = 0; i < t1.size(); ++i) {
+        const bool same = t1[i].bid == t2[i].bid && t1[i].ask == t2[i].ask && t1[i].mid == t2[i].mid &&
+                          t1[i].equity == t2[i].equity && t1[i].position == t2[i].position;
+        if (t1[i].ts <= cut) REQUIRE(same);
+        else later_differs |= !same;
+    }
+    CHECK(later_differs);
+    const auto upto = [&](std::vector<FillRow> f) {
+        std::erase_if(f, [&](const FillRow& x) { return x.local_ts > cut; });
+        return f;
+    };
+    CHECK(!upto(f1).empty());
+    CHECK(same_fills(upto(f1), upto(f2)));
+}
+
+TEST_CASE("backtest: warm-up, minute series and end-of-day booking") {
+    auto ev = long_day();
+    DayConfig c = day_cfg();
+    std::vector<FillRow> f;
+    const Ts start = ev.front().local_ts_us + kMinuteUs;  // the first event is on a whole minute
+    const auto check_day = [&](const DayResult& r) {
+        REQUIRE(r.started);
+        const auto& s = r.pf.series();
+        REQUIRE(s.size() >= 3);
+        CHECK(s.front().ts == r.start_ts);
+        CHECK(s.front().equity == 0.0);
+        for (const FillRow& x : f) REQUIRE(x.local_ts > r.start_ts);  // nothing trades in the warm-up
+        for (std::size_t i = 1; i + 1 < s.size(); ++i) {
+            REQUIRE(s[i].ts % kMinuteUs == 0);
+            if (i > 1) REQUIRE(s[i].ts - s[i - 1].ts == kMinuteUs);
+        }
+        // the exit is booked in the last sample, inside a return of at least 59 s
+        const Ts last = s.back().ts - s[s.size() - 2].ts;
+        CHECK(last >= kMinuteUs - 1'000'000);
+        CHECK(last < 2 * kMinuteUs);
+        CHECK(s.back().ts == r.end_ts);
+        CHECK(s.back().equity == r.eq_final);
+        CHECK(s.back().position == 0);
+        CHECK(r.eq_final == doctest::Approx(r.eq_pre_eod - r.liq_cost - r.liq_fees).epsilon(1e-9));
+        // independent inventory PnL closes the decomposition
+        CHECK(r.decomp_ok);
+        CHECK(r.inventory_pnl != 0.0);
+        CHECK((r.ledger_ok && r.engine_ok && r.qmax_ok));
+    };
+    cut_after(ev, start + 4 * kMinuteUs - 1000);  // full last minute (minus a sliver)
+    DayResult r = run(c, ev, f);
+    check_day(r);
+    CHECK(r.start_ts == start);
+    CHECK(r.pf.series().size() == 5);
+    const bool exit_seen = r.pos_pre_eod != 0;
+
+    cut_after(ev, start + 3 * kMinuteUs + 300'000);  // 0.3 s past a minute: merged
+    r = run(c, ev, f);
+    check_day(r);
+    CHECK(r.pf.series().size() == 4);
+    CHECK((exit_seen || r.pos_pre_eod != 0));
+
+    // Invalid book (a gap) at the warm-up end: a late start, then whole minutes again.
+    const GapRange g{start - 50'000, start + 7'250'000};
+    r = run(c, ev, f, nullptr, {&g, 1});
+    check_day(r);
+    CHECK(r.start_ts == start + 7'300'000);
+    CHECK(r.pf.series()[1].ts == start + kMinuteUs);
+}
+
+TEST_CASE("backtest: |q| <= q_max with cancels in flight") {
+    const auto ev = long_day();
+    DayConfig c = day_cfg();
+    c.as.q_max_units = 2.0;
+    c.as.k_min = 5.0;                // quote at the touch
+    c.as.max_quote_age_us = 100'000; // replace on every decision
+    c.exec.latency.entry_us = c.exec.latency.cancel_us = 250'000;
+    std::vector<FillRow> f;
+    const DayResult r = run(c, ev, f);
+    REQUIRE(r.started);
+    CHECK(r.guard_blocks > 0);  // working orders plus cancels in flight did bind
+    Qty pos = 0, mx = 0;
+    for (const FillRow& x : f) {
+        pos += x.side == Side::Bid ? x.qty : -x.qty;
+        CHECK(pos == x.pos_after);
+        mx = std::max(mx, pos < 0 ? -pos : pos);
+    }
+    CHECK(mx > 0);
+    CHECK(mx <= r.q_max);
+    CHECK(mx == r.pf.max_abs_position());
+    CHECK((r.qmax_ok && r.decomp_ok));
+}
+
+TEST_CASE("backtest: both cancels leave before any submit") {
+    // Every order is replaced at every 100 ms decision: entry 50 ms, cancel 1 ms. An order
+    // decided at T can fill only for exchange times in [T + 50 ms, T + 101 ms). If the bid's
+    // submit went out first, the shared FIFO would hold the ask's cancel until T + 150 ms.
+    const auto ev = long_day();
+    DayConfig c = day_cfg();
+    c.as.k_min = 5.0;
+    c.as.max_quote_age_us = 100'000;
+    c.exec.latency.entry_us = 50'000;
+    c.exec.latency.cancel_us = 1'000;
+    std::vector<FillRow> f;
+    const DayResult r = run(c, ev, f);
+    REQUIRE(r.started);
+    int n[2] = {0, 0};
+    for (const FillRow& x : f) {
+        if (x.src == FillSource::Liquidation) continue;
+        ++n[x.side == Side::Bid ? 0 : 1];
+        const Ts phase = x.exch_ts % 100'000;
+        CHECK((phase >= 50'000 || phase < 1'000));
+    }
+    CHECK(n[0] > 10);
+    CHECK(n[1] > 10);
+}
+
+TEST_CASE("backtest: a stale signal counts as 0, and the model latency is applied once") {
+    const auto ev = long_day();
+    const EvtHeader h = make_evt_header(kDate, "TEST", 0.1, 0.001, ev.size());
+    const Ts t0 = ev.front().local_ts_us, t1 = ev.back().local_ts_us;
+    DayConfig c = day_cfg();
+    c.as.alpha = 1.0;
+    std::vector<FillRow> f;
+    std::vector<TraceRow> plain, tr;
+    const DayResult base = run_day(c, h, ev, {}, 0.0, false, nullptr, f, &plain);
+    const Ts mid = (base.start_ts + t1) / 2 / 100'000 * 100'000;
+
+    // Constant signal up to and including `mid`, at latency 1 ms: the record stamped T is
+    // used at T + 100 ms only, so the last decision with a signal is at mid + 100 ms.
+    SigStream s = make_sig(t0, mid, [](Ts) { return 2e-5f; });
+    DayResult r = run_day(c, h, ev, {}, 0.0, false, &s, f, &tr);
+    CHECK(r.signal_decisions == static_cast<std::uint64_t>((mid + 100'000 - base.start_ts) / 100'000 + 1));
+
+    // A zero signal after `mid` quotes exactly like no record at all.
+    SigStream z = make_sig(t0, t1, [&](Ts t) { return t <= mid ? 2e-5f : 0.0f; });
+    std::vector<FillRow> fz;
+    std::vector<TraceRow> tz;
+    run_day(c, h, ev, {}, 0.0, false, &z, fz, &tz);
+    CHECK(same_fills(f, fz));
+    CHECK(tr.back().equity == tz.back().equity);
+    CHECK(tr.back().equity != plain.back().equity);
+}
+
+TEST_CASE("fill_match: success and failure flags") {
+    const auto go = [](FillMatchConfig c, auto fn) {
+        const FillMatchResult r = match_fills(c, fn);
+        REQUIRE(!r.evals.empty());
+        return r;
+    };
+    FillMatchConfig c;
+    c.target = 500;
+    const auto falling = [](double x) { return static_cast<std::uint64_t>(10'000.0 / (1.0 + x)); };
+    FillMatchResult r = go(c, falling);
+    CHECK(r.matched());
+    CHECK(r.allowed_diff == 5);
+    CHECK(r.fills >= 495);
+    CHECK(r.fills <= 505);
+    CHECK(r.fills == falling(r.extra));
+    CHECK(r.extra == r.evals.back().extra);
+
+    // AS already at or below the target: one run, flagged.
+    for (const std::uint64_t n : {std::uint64_t{499}, std::uint64_t{500}}) {
+        r = go(c, [n](double) { return n; });
+        CHECK(r.status == FillMatchStatus::AsAtOrBelowTarget);
+        CHECK_FALSE(r.matched());
+        CHECK(r.evals.size() == 1);
+    }
+    // Capped: never falls far enough, and never evaluated beyond max_extra.
+    c.max_extra = 10.0;
+    r = go(c, [](double x) { return static_cast<std::uint64_t>(2000.0 - x); });
+    CHECK(r.status == FillMatchStatus::Capped);
+    CHECK(r.fills == 1990);
+    CHECK(r.extra == 10.0);
+    // Step function over the target: monotone, no match within the iteration limit.
+    c.max_extra = 4096.0;
+    r = go(c, [](double x) { return std::uint64_t{x < 5.3 ? 900u : 100u}; });
+    CHECK(r.status == FillMatchStatus::IterLimit);
+    CHECK(r.monotone);
+    // Non-monotone without a match.
+    r = go(c, [](double x) { return std::uint64_t{x < 1 ? 900u : x < 2 ? 1200u : x < 5 ? 800u : 100u}; });
+    CHECK(r.status == FillMatchStatus::NonMonotone);
+    CHECK_FALSE(r.monotone);
 }

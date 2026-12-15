@@ -71,6 +71,10 @@ public:
     void sample(Ts ts, Px bid, Px ask) {
         series_.push_back(PnlSample{ts, equity_mid(bid, ask), equity_liq(bid, ask), pos_, fees_});
     }
+    // Removes the newest sample, so that the next one closes a longer interval.
+    void drop_last_sample() noexcept {
+        if (!series_.empty()) series_.pop_back();
+    }
     [[nodiscard]] const std::vector<PnlSample>& series() const noexcept { return series_; }
 
     [[nodiscard]] Qty bought() const noexcept { return bought_; }

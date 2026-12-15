@@ -10,6 +10,13 @@
 // size from the median touch; quoting and the 1-min mark-to-mid series start flat at the
 // warm-up end. Quoting stops 1 s before the last event (begin_liquidation), then
 // liquidate() exits the position (A1-S9), booked in the last series sample.
+// Series samples fall on multiples of pnl_us (whole minutes) after the start sample. If
+// the tail after the last one is shorter than pnl_us - 1 s it is merged into the previous
+// interval, so the exit cost is always inside a full-length return.
+//
+// Messages: at each decision the cancels of both sides are sent before any submit. All
+// our messages share one FIFO (latency.hpp), so a slow submit on one side would otherwise
+// delay the other side's cancel.
 //
 // Signal (AS + ML, SPEC §3.2 and §6): an optional SigStream supplies s_hat, the predicted
 // forward mid log-return. At grid time T only records with ts + model latency <= T are
@@ -40,7 +47,7 @@ struct FillRow {
     Px px;
     Qty qty;
     double fee;
-    double mid;        // exchange mid (ticks) just before the filling event
+    double mid;        // exchange mid (ticks) just before the filling event (last valid one if the book is invalid)
     double mid_after;  // mid at the first grid time >= local_ts + adverse horizon
     Qty pos_after;
     Side side;
@@ -60,10 +67,14 @@ struct DayResult {
     std::uint64_t maker_fills = 0, decisions = 0, guard_blocks = 0, quotes_placed = 0, side_off_minutes = 0;
     Qty maker_qty = 0;
     double spread_capture = 0, adverse = 0, maker_fees = 0, liq_cost = 0, liq_fees = 0;
+    // Sum of position * mid change over every grid step and fill, accumulated during the
+    // run (not a residual). decomp_error = spread_capture + inventory_pnl - maker_fees
+    // - liq_cost - liq_fees - (eq_final - eq_start), all in quote currency.
+    double inventory_pnl = 0, decomp_error = 0;
     ExecStats st;
     L3SynthStats ss;
     Portfolio pf{1.0, 1.0, 0};
-    bool ledger_ok = false, engine_ok = false, qmax_ok = false;
+    bool ledger_ok = false, engine_ok = false, qmax_ok = false, decomp_ok = false;
     std::uint64_t signal_decisions = 0;  // decisions taken with a fresh signal value
 };
 
