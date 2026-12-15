@@ -534,7 +534,7 @@ Known from the design, and to be expanded with evidence:
 | M11 Browser simulator | 2026-12-15 | (uncommitted) | Shared day loop, WebAssembly build, site landing page, Try it on a synthetic market (241,866 events, 1.0 MB, seed 11); bit-identical to native `mmsim` in four configurations; under 0.1 s per run in headless Chrome |
 | M5 dev-day tuning, AS only | 2026-12-15 | (uncommitted) | `tune.py`; 264 full-day runs on d1-d4 in 119 min; no eligible setting profitable at base fees (run `20261215T133048Z_tune-as1`) |
 | Walk-forward blockers removed | 2026-12-15 | (uncommitted) | bp settings in `mmsim`, validation stage, grid and fill-target checks, dev-ledger rule; 141 C++ cases (debug and ASan) and 160 pytest cases pass; no test day was run |
-| Audit fixes before the freeze | 2026-12-15 | (worktree branch) | Signal runs bound to the prereg, withheld test-day metrics, fixed dev dates, gap key, full hashes, record of development trials, signal check; 142 C++ cases and 207 pytest cases pass; no test day was run |
+| Audit fixes before the freeze | 2026-12-15 | (worktree branch) | Signal runs bound to the prereg, withheld test-day metrics, fixed dev dates, gap key, full hashes, record of development trials, signal check; after the re-audit, models tied to their fold and a complete trial list; 144 C++ cases (debug and ASan) and 225 pytest cases pass; no test day was run |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:

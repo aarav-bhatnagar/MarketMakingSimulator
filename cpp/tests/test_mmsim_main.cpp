@@ -513,14 +513,13 @@ TEST_CASE("mmsim main: the model must be the one trained for the fold") {
     CHECK_REFUSED(r.run_with(r.ml()), "no signal line of TEST 20250401");
     CHECK(r.ledger().empty());
     CHECK(r.n_run_dirs() == 0);
-    // It is the right model for the ablation, and another variant with the primary's model
-    // configuration may stand in for the primary.
-    json j = r.selection;
-    j["selection"] = "obi";
-    CHECK(r.run_with(r.ml({"--ablation", "obi", "--selection", r.variant("s.json", j)})).code == 0);
-    CHECK_REFUSED(r.run_with(r.ml()), "no signal line of TEST 20250401");
+    // Another variant with the primary's model configuration may stand in for the primary, and
+    // the ablation may use its own model (same settings here, hence the reason).
     r.log_signal(kTestDate, kModelSha, "late");
     CHECK(r.run_with(r.ml()).code == 0);
+    json j = r.selection;
+    j["selection"] = "obi";
+    CHECK(r.run_with(r.ml({"--ablation", "obi", "--selection", r.variant("s.json", j), "--rerun-reason", "x"})).code == 0);
 }
 
 TEST_CASE("mmsim main: the validation stage, with settings in basis points") {
