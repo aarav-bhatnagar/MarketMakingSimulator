@@ -1,6 +1,6 @@
 # PROMPT.md: implementation session driver
 
-Paste this prompt (or say "follow PROMPT.md") to start or continue an implementation session.
+Paste this prompt (or say "follow .claude/PROMPT.md") to start or continue an implementation session.
 
 ---
 

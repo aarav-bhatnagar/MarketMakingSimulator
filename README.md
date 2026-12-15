@@ -1,11 +1,18 @@
 # ML-Enhanced Market Making Simulator
 
-**C++20 · Python · LightGBM · React**
+### 👉 **[Read the interactive write-up →](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)**
+
+[![Site](https://img.shields.io/badge/site-live-2b6cb0)](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)
+[![Deploy](https://github.com/aarav-bhatnagar/MarketMakingSimulator/actions/workflows/pages.yml/badge.svg)](https://github.com/aarav-bhatnagar/MarketMakingSimulator/actions/workflows/pages.yml)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C) ![Python](https://img.shields.io/badge/Python-3.14-3776AB) ![LightGBM](https://img.shields.io/badge/LightGBM-4.7-9cf) ![React](https://img.shields.io/badge/React-TS-61DAFB)
+
+**Does a machine-learned order-book signal make a market maker more profitable once realistic latency, fees and queue position are modelled?**
 
 This project replays real Binance BTC and ETH order-book data in an event-driven C++ simulator. It runs an Avellaneda-Stoikov market maker that uses LightGBM order-book-imbalance signals. The simulator models latency, exchange fees, queue-aware fills and inventory risk, and evaluates the strategy out of sample with walk-forward validation and block-bootstrap confidence intervals.
 
-> **Status:** in development. M0 (scaffold), M1 (data) and M2 (L2 order book) are complete. See the [milestones in SPEC.md](SPEC.md#12-milestones).
-> **Live site:** [aarav-bhatnagar.github.io/MarketMakingSimulator](https://aarav-bhatnagar.github.io/MarketMakingSimulator/) (v1: real dataset figures; results pending M8)
+The **[project site](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)** is the best place to start. It explains the problem, the method and the results with interactive figures, for newcomers and practitioners alike. This repository holds the code and the full technical record.
+
+> **Status:** in development. Complete: data (M1), L2 order book (M2), L3 matching engine (M3), execution simulator (M4), features (M6). In progress: Avellaneda-Stoikov baseline (M5), LightGBM walk-forward (M7). See the [milestones](SPEC.md#12-milestones).
 
 ## Headline results
 
@@ -21,28 +28,45 @@ Numbers are filled only from logged, reproducible runs. See [docs/PROJECT.md §1
 
 ## Documentation
 
-| Document | What it's for |
+| Read this | For |
 |---|---|
-| [docs/PROJECT.md](docs/PROJECT.md) | **Start here.** Design process, decisions, tools, testing, evaluation and results |
-| [docs/RESEARCH.md](docs/RESEARCH.md) | Quant research: issues with current strategies, hypothesis, where ML is applied, how LightGBM works and is used |
-| [SPEC.md](SPEC.md) | Technical specification: data formats, execution model, strategy, validation protocol, milestones |
-| [CLAUDE.md](CLAUDE.md) | Conventions and rules for development, used by Claude Code |
-| [PROMPT.md](PROMPT.md) | Reusable prompt that drives an implementation session milestone by milestone |
+| 🌐 [**Project site**](https://aarav-bhatnagar.github.io/MarketMakingSimulator/) | **Start here.** Interactive explanation of the method and results |
+| [docs/PROJECT.md](docs/PROJECT.md) | Design and evaluation report: decisions, testing, performance, results with run IDs |
+| [docs/RESEARCH.md](docs/RESEARCH.md) | Quant research note: hypothesis, features, how LightGBM is used |
+| [SPEC.md](SPEC.md) | Technical specification: data formats, execution model, validation protocol, milestones |
+
+<details><summary>Development tooling (Claude Code)</summary>
+
+| File | Purpose |
+|---|---|
+| [CLAUDE.md](CLAUDE.md) | Conventions and rules for development sessions |
+| [.claude/PROMPT.md](.claude/PROMPT.md) | Reusable prompt that drives a session milestone by milestone |
 | [.claude/agents/](.claude/agents/) | Sub-agents: data, C++ engine, quant research, front end, backtest auditor |
+
+</details>
 
 ## Repository map
 
-| Path | Contents |
-|---|---|
-| [cpp/include/mmsim/](cpp/include/mmsim/), [cpp/src/](cpp/src/) | Portable C++20 engine core: L2 book, L3 matching engine, execution sim, features, strategy |
-| [cpp/apps/](cpp/apps/) | Executables: `mmsim` (backtest), `featdump` (features), `bench` (L2 replay throughput), `mebench` (matching-engine benchmarks) |
-| [cpp/tests/](cpp/tests/) | doctest unit tests |
-| [python/mmml/](python/mmml/) | Data pipeline, LightGBM training, walk-forward, bootstrap, reports, site export |
-| [python/tests/](python/tests/) | pytest tests |
-| [site/](site/) | React + TypeScript + Vite results site and replay theater |
-| [configs/](configs/) | Backtest configurations (JSON) |
-| [external/](external/) | Vendored single-header libraries (doctest, nlohmann/json) |
-| `data/`, `results/` | Market data and run outputs (gitignored) |
+```
+cpp/
+  include/mmsim/, src/   portable C++20 engine core: L2 book, L3 matching engine,
+                         execution sim, features, strategy, signal stream
+  apps/                  executables: featdump, validate, bench, mebench, execsmoke, mkevt (mmsim lands with M5)
+  benchmarks/            Google Benchmark micro-benchmarks
+  tests/                 doctest unit tests
+python/
+  mmml/data/             Tardis download, .evt conversion, validation
+  mmml/ml/               labels, LightGBM training, walk-forward, .sig writer
+  mmml/stats/            Sharpe, block bootstrap, day-level tests
+  tests/                 pytest tests
+site/                    React + TypeScript + Vite project site (GitHub Pages)
+docs/                    PROJECT.md, RESEARCH.md, images/
+configs/                 backtest configurations (JSON)
+results/summary/         committed result summaries (other run outputs are gitignored)
+scripts/                 local batch jobs
+external/                vendored third-party code (doctest, nlohmann/json, Google Benchmark)
+data/                    market data (gitignored, regenerate with the quickstart)
+```
 
 ## Quickstart (Windows)
 
