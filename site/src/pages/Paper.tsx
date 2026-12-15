@@ -6,6 +6,7 @@ import { Equation, ForPractitioners, LeadIn, Margin, NotebookEntry, Pending, Sid
 import { KNOWN } from '../data/known'
 import { DATASET_SCHEMA_VERSION, type Dataset } from '../data/types'
 import Surface3D from '../figures/Surface3D'
+import { TryIt } from './TryIt'
 
 // "Direction A: working paper" (D1Paper.dc.html), ported to React.
 // Figure 1 is above the fold and bundled; figures 2-8 are code-split and
@@ -42,6 +43,11 @@ const PLANNED = [
 ]
 
 const LOG = [
+  {
+    d: '2026-12-15',
+    t: 'The simulator runs in the browser',
+    b: 'The C++ engine compiled to WebAssembly matches the native build bit for bit. The public demo runs on a synthetic market, because the data licence does not permit redistribution of recorded order books.',
+  },
   {
     d: '2026-12-14',
     t: 'L2 book validated; first throughput numbers',
@@ -1030,28 +1036,7 @@ export default function Paper() {
         </section>
 
         {/* §8 */}
-        <section id="s8" aria-labelledby="s8-h">
-          <div className="wrap row band-sec">
-            <article className="col-main">
-              <div className="kicker-mono">§8</div>
-              <h2 id="s8-h">Try it</h2>
-              <p>
-                The same C++ engine, compiled to WebAssembly, will run in this page. You will be able to pick a slice of
-                a real day, set the model parameters, and watch the two strategies quote, queue and fill side by side,
-                with inventory and PnL updating as the replay runs.
-              </p>
-              <p className="m0">
-                It is not a separate toy model. The demo counts as done only when it reproduces the native simulator's
-                results on the same slice.
-              </p>
-            </article>
-            <Margin>
-              <SideNote title="Status.">
-                Planned. The engine runs natively; the WebAssembly build and its parity check come after the results.
-              </SideNote>
-            </Margin>
-          </div>
-        </section>
+        <TryIt />
 
         <section id="notebook" className="ruled" aria-labelledby="nb-h">
           <div className="wrap notebook">

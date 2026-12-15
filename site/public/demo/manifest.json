@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "source": "synthetic",
+  "generator": "python/mmml/synth_market.py",
+  "seed": 11,
+  "symbol": "SYNTHETIC",
+  "date": 20000101,
+  "tick_size": 0.5,
+  "lot_size": 0.001,
+  "minutes": 16,
+  "warmup_min": 5,
+  "n_events": 241866,
+  "n_trades": 21887,
+  "events_sha256": "39fd7f53b85cf11c591992af60af123c30f83b04ee70ac584940e23f20fe9094",
+  "files": {
+    "slice.bin.gz": {
+      "bytes": 926730,
+      "sha256": "7f3b06c61e9cb4ad2f82fa8f142dc3861033d006de2ea5cfad1d92c35c9485d1"
+    },
+    "signal.bin.gz": {
+      "bytes": 78777,
+      "sha256": "18f0d49b437d78556d0f1fefc5c1b14a22c32d71051dbb75f45174571729f374"
+    }
+  },
+  "signal": {
+    "kind": "book imbalance",
+    "levels": 5,
+    "coef_ticks": 2.0,
+    "n_records": 9599
+  }
+}

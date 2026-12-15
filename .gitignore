@@ -36,6 +36,9 @@ Thumbs.db
 # Claude Code agent worktrees
 .claude/worktrees/
 
-# Browser-demo market slice: the Tardis terms do not allow redistribution (docs/PROJECT.md
-# §13). Regenerate with: PYTHONPATH=python .venv/Scripts/python -m mmml.export_slice
+# Recorded market data must never ship with the site (Tardis terms, clause 9.2). The demo
+# market in site/public/demo/ is synthetic; site/scripts/check-demo.mjs enforces this.
+site/public/**/*.evt
+site/public/**/*.sig
+site/public/**/*.csv.gz
 site/public/sim/

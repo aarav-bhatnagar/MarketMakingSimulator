@@ -862,6 +862,124 @@ sup {
   min-height: 4.5em;
 }
 
+/* Browser simulator (§8) */
+.sim {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+  padding: var(--s-2) var(--frame-pad);
+  font-family: var(--sans);
+}
+.sim-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-1) var(--s-7);
+}
+.sim-slider {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr) 6.5rem;
+  align-items: center;
+  gap: var(--s-4);
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.sim-slider output {
+  color: var(--ink);
+}
+.sim-cancel {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3) var(--s-5);
+  padding-top: var(--s-3);
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.sim-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3) var(--s-4);
+  padding-top: var(--s-5);
+  border-top: 1px solid var(--rule);
+}
+.sim-run .fig-note {
+  flex: 1 1 18rem;
+}
+.sim-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-6);
+  padding-top: var(--s-5);
+  border-top: 1px solid var(--rule);
+}
+.sim-chart {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+.sim-canvas {
+  position: relative;
+}
+.sim-key {
+  width: 16px;
+  height: 2px;
+}
+.sim-table {
+  border-collapse: collapse;
+  width: 100%;
+  max-width: 44rem;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.sim-table caption {
+  text-align: left;
+  padding-bottom: var(--s-3);
+  font-size: 13.5px;
+  color: var(--ink-3);
+}
+.sim-table th,
+.sim-table td {
+  padding: var(--s-2) 0 var(--s-2) var(--s-3);
+  border-bottom: 1px solid var(--rule);
+  text-align: right;
+  font-weight: 400;
+}
+.sim-table td {
+  font-family: var(--mono);
+  font-size: 13.5px;
+}
+.sim-table th:first-child {
+  text-align: left;
+  padding-left: 0;
+}
+.sim-table thead th {
+  font-weight: 600;
+  border-bottom: 1.5px solid var(--ink);
+}
+.sim-table .strong > * {
+  font-weight: 600;
+}
+.sim-table tbody tr:last-child > * {
+  border-bottom: 1.5px solid var(--ink);
+}
+@media (max-width: 1023px) {
+  .sim-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 720px) {
+  .sim-slider {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 var(--s-3);
+  }
+  .sim-slider .range {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+}
+
 /* ---------------------------------------------------------------- sections */
 .band {
   background: var(--band);
