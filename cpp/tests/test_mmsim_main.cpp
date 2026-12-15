@@ -665,6 +665,24 @@ TEST_CASE("mmsim main: basis points on an open day") {
     CHECK(run(tick_cfg, "switched", {"--set", "/as/gamma=null", "--set", "/as/gamma_bp=0.002"}).code == 0);
     CHECK(file("switched", "fills.csv") == file("bp", "fills.csv"));
 
+    // The fill gate needs a version 3 .sig, which in turn holds no mid forecast.
+    std::vector<std::byte> v3;
+    REQUIRE(read_file_bytes("cpp/tests/fixtures/sig_v3_roundtrip.sig", v3, err));
+    const std::uint32_t date = 20241201;
+    std::memcpy(v3.data() + 12, &date, 4);
+    const std::string sig = (r.root / "data/v3.sig").string(), gate = "/as/fill_gate={\"min_net_bp\":-2}";
+    write_text(sig, std::string(reinterpret_cast<const char*>(v3.data()), v3.size()));
+    CHECK(run(r.cfg_path, "x", {"--set", gate}).code == 2);
+    CHECK(run(r.cfg_path, "x", {"--sig", sig, "--set", "/as/alpha=1"}).code == 2);
+    CHECK(run(r.cfg_path, "x", {"--sig", sig, "--set", "/as/fill_gate={\"min_net_bp\":-2,\"typo\":1}"}).code == 2);
+    CHECK(run(r.cfg_path, "x", {"--sig", sig, "--set", "/as/fill_gate={}"}).code == 2);
+    CHECK(run(r.cfg_path, "unused", {"--sig", sig, "--set", "/as/extra_half_spread_bps=0.02"}).code == 0);
+    CHECK(file("unused", "fills.csv") == file("bp", "fills.csv"));
+    CHECK(file("bp", "config.json").find("fill_gate") == std::string::npos);
+    CHECK(file("bp", "summary.json").find("fill_gate") == std::string::npos);
+    CHECK(run(r.cfg_path, "gated", {"--sig", sig, "--set", gate}).code == 0);
+    CHECK(json::parse(file("gated", "summary.json"))["fill_gate"]["decisions_with_prediction"] == 0);  // all stale
+
     // Open days take no stage, and are not logged.
     CHECK_REFUSED(run(r.cfg_path, "x", {"--stage", "validation", "--prereg", r.prereg_path}), "is for test days");
     CHECK_FALSE(fs::exists(r.ledger_path()));

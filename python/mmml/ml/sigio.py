@@ -25,6 +25,12 @@ feature time so one file serves every latency in a sweep. The consumer (``mmsim`
 ``model_latency_us`` in the header is only the producer's nominal value. Never shift
 ``ts_us`` before writing: the latency would be applied twice.
 
+**Version 3** holds fill-quality predictions (SPEC 6): the v2 header with version 3 and the node
+count K as a uint32 in the first 4 reserved bytes, then K float32 distances in bp (increasing),
+then records of 16 + 8 K bytes: int64 ``ts_us``, float32 mid at ``ts_us`` in ticks, uint32
+reserved, float32 bid[K], float32 ask[K], the expected net result in bp of a fill of our bid or
+ask at each distance from that mid. The visibility rule is the same.
+
 Version 1 files (32-byte header, no metadata; ``mmml.data.evt.write_sig``) are still read.
 
 CLI::
@@ -47,7 +53,8 @@ import numpy as np
 
 from mmml.data.evt import SIG_DTYPE, SIG_HEADER, SIG_MAGIC
 
-SIG_V2 = 2
+SIG_V2, SIG_V3 = 2, 3
+SIG_V3_MAX_NODES = 64
 SIG_V2_HEADER = struct.Struct("<8sII16sqqQ32s32s8s")
 assert SIG_V2_HEADER.size == 128
 DEFAULT_MODEL_LATENCY_US = 1000  # SPEC 7, A1-S5
@@ -100,6 +107,56 @@ def write_sig_v2(path: Path, ts_us: np.ndarray, values: np.ndarray, meta: SigMet
         rec.tofile(f)
     os.replace(tmp, path)
     return path
+
+
+def sig_v3_dtype(n_nodes: int) -> np.dtype:
+    return np.dtype([("ts_us", "<i8"), ("mid_ticks", "<f4"), ("reserved", "<u4"),
+                     ("bid", "<f4", (n_nodes,)), ("ask", "<f4", (n_nodes,))])
+
+
+def write_sig_v3(path: Path, ts_us: np.ndarray, mid_ticks: np.ndarray, dist_bp: np.ndarray, bid: np.ndarray,
+                 ask: np.ndarray, meta: SigMeta) -> Path:
+    """Fill-quality stream; ``bid`` and ``ask`` have shape (len(ts_us), len(dist_bp))."""
+    ts_us, dist = np.asarray(ts_us, dtype=np.int64), np.asarray(dist_bp, dtype=np.float32)
+    if dist.ndim != 1 or not 1 <= len(dist) <= SIG_V3_MAX_NODES or not np.all(np.isfinite(dist)) or np.any(np.diff(dist) <= 0):
+        raise ValueError(f"dist_bp must hold 1 to {SIG_V3_MAX_NODES} finite, increasing values")
+    shape = (len(ts_us), len(dist))
+    if ts_us.ndim != 1 or np.shape(mid_ticks) != shape[:1] or np.shape(bid) != shape or np.shape(ask) != shape:
+        raise ValueError("ts_us, mid_ticks, bid and ask do not match in shape")
+    if len(ts_us) and (np.any(np.diff(ts_us) < 0) or ts_us[0] < 0):
+        raise ValueError(".sig timestamps must be non-negative and non-decreasing")
+    rec = np.zeros(len(ts_us), sig_v3_dtype(len(dist)))
+    rec["ts_us"], rec["mid_ticks"], rec["bid"], rec["ask"] = ts_us, mid_ticks, bid, ask
+    if not all(np.all(np.isfinite(rec[k])) for k in ("mid_ticks", "bid", "ask")) or np.any(rec["mid_ticks"] <= 0):
+        raise ValueError(".sig values must be finite, and the mid positive")
+    head = bytearray(meta.pack(len(rec)))
+    struct.pack_into("<I", head, 8, SIG_V3)
+    struct.pack_into("<I", head, 120, len(dist))
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(head)
+        dist.astype("<f4").tofile(f)
+        rec.tofile(f)
+    os.replace(tmp, path)
+    return path
+
+
+def read_sig_v3(path: Path) -> tuple[SigMeta, np.ndarray, np.ndarray]:
+    """(meta, dist_bp, records) of a version 3 file."""
+    buf = Path(path).read_bytes()
+    if len(buf) < SIG_V2_HEADER.size:
+        raise ValueError(f"{path}: truncated header")
+    magic, version, date, sym, hor, lat, n, mid, sha, _ = SIG_V2_HEADER.unpack_from(buf)
+    if magic != SIG_MAGIC or version != SIG_V3:
+        raise ValueError(f"{path}: not a version 3 .sig")
+    k = struct.unpack_from("<I", buf, 120)[0]
+    dt, off = sig_v3_dtype(k), SIG_V2_HEADER.size + 4 * k
+    if not 1 <= k <= SIG_V3_MAX_NODES or off + n * dt.itemsize != len(buf):
+        raise ValueError(f"{path}: size does not match the header")
+    meta = SigMeta(date, sym.rstrip(b"\0").decode("ascii"), hor, lat, mid.rstrip(b"\0").decode("ascii"), sha.hex(), SIG_V3)
+    return meta, np.frombuffer(buf, "<f4", k, SIG_V2_HEADER.size).copy(), np.frombuffer(buf, dt, offset=off).copy()
 
 
 def read_sig_any(path: Path) -> tuple[SigMeta, np.ndarray]:

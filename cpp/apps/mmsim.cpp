@@ -27,6 +27,9 @@
 // with the mid at the end of the warm-up. Giving both forms of one setting is an error.
 // fill_matched then searches in bp, up to fill_matched.max_extra_bps.
 //
+// as.fill_gate = {"min_net_bp": x [, "hysteresis_bp": h] [, "reduce_frac": f]} withdraws a side
+// whose predicted net result per fill is below x (SPEC §6). It needs a version 3 --sig.
+//
 // Arms (SPEC §8): "as" (the baseline), "flat" (no trading control) and "fill_matched"
 // (AS with both quotes widened by the extra half-spread, bisected until its maker
 // fill count is within fill_matched.tolerance of fill_matched.target_fills).
@@ -234,6 +237,27 @@ bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
         c.as.q_max_units = a.at("q_max_units").get<double>();
         c.as.alpha = a.at("alpha").get<double>();
         c.as.beta = a.at("beta").get<double>();
+        if (a.contains("fill_gate")) {
+            FillGateConfig& g = c.as.gate;
+            const json& fg = a.at("fill_gate");
+            g.on = true;
+            g.min_net_bp = fg.at("min_net_bp").get<double>();
+            g.hysteresis_bp = fg.value("hysteresis_bp", g.hysteresis_bp);
+            g.reduce_frac = fg.value("reduce_frac", g.reduce_frac);
+            for (const auto& [k, v] : fg.items())
+                if (k != "min_net_bp" && k != "hysteresis_bp" && k != "reduce_frac") {
+                    err = "as.fill_gate: unknown field " + k;
+                    return false;
+                }
+            if (!(g.hysteresis_bp >= 0) || !(g.reduce_frac >= 0)) {
+                err = "as.fill_gate: hysteresis_bp and reduce_frac must be >= 0";
+                return false;
+            }
+            if (c.arm == "fill_matched") {
+                err = "fill_matched is plain AS: it takes no as.fill_gate";
+                return false;
+            }
+        }
         c.extra = extra_bps ? *extra_bps : a.at("extra_half_spread_ticks").get<double>();
         if (c.as.gamma < 0 || c.as.tau_s < 0 || c.as.k_default <= 0 || c.as.sigma_half_life_s <= 0) {
             err = "as: gamma, tau_s >= 0 and k_default, sigma_half_life_s > 0 required";
@@ -569,6 +593,15 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         return 2;
     }
 
+    if (rc.as.gate.on && !(sig && sig->has_fill_net())) {
+        std::fprintf(stderr, "as.fill_gate needs a version 3 --sig\n");
+        return 2;
+    }
+    if (sig && sig->has_fill_net() && (rc.as.alpha != 0 || rc.as.beta != 0)) {
+        std::fprintf(stderr, "a version 3 --sig holds no mid forecast: as.alpha and as.beta must be 0\n");
+        return 2;
+    }
+
     // Run directory (created first, so that ledger lines can name it).
     const std::string run_id = utc_stamp("%Y%m%dT%H%M%SZ") + "_" + rc.name + "_" + sym + "_" + std::to_string(hdr.date);
     fs::path dir = fs::path(out_root) / run_id;
@@ -695,6 +728,12 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         }
     }
     json summ = summary_json(rc, hdr, R, scan.n_events, extra, wall_s);
+    if (rc.as.gate.on)
+        summ["fill_gate"] = {{"decisions_with_prediction", R.gate.predicted},
+                             {"withheld_bid", R.gate.withheld[0]},
+                             {"withheld_ask", R.gate.withheld[1]},
+                             {"kept_to_reduce", R.gate.overrides},
+                             {"flips", R.gate.flips}};
     summ["run_id"] = dir.filename().string();
     summ["stage"] = meta["stage"];
     if (is_fm) {
