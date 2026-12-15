@@ -2,13 +2,14 @@ import { resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 import { checkDemo } from './scripts/check-demo.mjs'
+import { checkResults } from './scripts/check-results.mjs'
 
-/** Fails the build unless the only market data in public/ and in the output is synthetic. */
-function demoDataGuard(): Plugin {
+/** Fails the build unless public/ and the output hold only synthetic market data, and results that follow the publication rules. */
+function dataGuard(): Plugin {
   let publicDir = ''
   let outDir = ''
   return {
-    name: 'demo-data-guard',
+    name: 'data-guard',
     apply: 'build',
     configResolved(c) {
       publicDir = c.publicDir
@@ -16,9 +17,12 @@ function demoDataGuard(): Plugin {
     },
     buildStart() {
       checkDemo(publicDir)
+      checkResults(publicDir)
     },
     closeBundle(error) {
-      if (!error) checkDemo(outDir)
+      if (error) return
+      checkDemo(outDir)
+      checkResults(outDir)
     },
   }
 }
@@ -53,7 +57,7 @@ const html = (dir: string) => resolve(import.meta.dirname, dir, 'index.html')
 // base must match the GitHub Pages path: https://<user>.github.io/MarketMakingSimulator/
 export default defineConfig({
   base: '/MarketMakingSimulator/',
-  plugins: [react(), pageHead(), demoDataGuard()],
+  plugins: [react(), pageHead(), dataGuard()],
   // One HTML entry per page, so every URL works when opened directly (see src/lib/site.ts).
   build: {
     rolldownOptions: {

@@ -1,13 +1,20 @@
 import { lazy } from 'react'
 import { Figure, LazyFigure } from '../components/Figure'
 import { Term } from '../components/Glossary'
-import { ForPractitioners, Pending, Stats, Table } from '../components/Prose'
+import { DevResults, Finding } from '../components/DevResults'
+import { FinalResults } from '../components/FinalResults'
+import { ForPractitioners, Stats, Table } from '../components/Prose'
 import { DetailPage } from '../components/Shell'
+import { useResults } from '../lib/results'
 import { pageHref } from '../lib/site'
 
 const BootstrapAnimation = lazy(() => import('../figures/BootstrapAnimation'))
 
 export function Evaluation() {
+  const res = useResults()
+  const data = res === 'error' ? null : res
+  const study = data?.studies.find((s) => s.id === 'as1')
+  const tested = data?.comparisons.some((c) => c.stage === 'test') ?? false
   return (
     <DetailPage
       page="evaluation"
@@ -26,25 +33,35 @@ export function Evaluation() {
           { v: '10,000', k: 'paired bootstrap resamples, planned' },
         ]}
       />
+      {study && (
+        <section id="development" aria-labelledby="dev-h">
+          <div className="dsec">
+            <h2 id="dev-h">
+              No setting that trades enough was profitable <span className="tag">Development data</span>
+            </h2>
+            <Finding study={study} />
+          </div>
+          <DevResults study={study} />
+        </section>
+      )}
+      {data && [...data.comparisons, ...data.ablations].some((c) => c.stage === 'development') && (
+        <section aria-labelledby="dml-h">
+          <h2 id="dml-h">
+            With and without the forecast <span className="tag">Development data</span>
+          </h2>
+          <FinalResults results={data} stage="development" />
+        </section>
+      )}
       <section id="results" aria-labelledby="res-h">
         <div className="dsec">
-          <h2 id="res-h">
-            Results <span className="tag">Pending</span>
-          </h2>
-          <p>No test-day result exists yet. Each entry will appear with its interval and run ID.</p>
+          <h2 id="res-h">Test result {!tested && <span className="tag">Pending</span>}</h2>
+          <p>
+            {tested
+              ? 'Every test day was evaluated once, with frozen settings.'
+              : 'No test-day result exists yet. Each entry will appear with its interval and run ID.'}
+          </p>
         </div>
-        <Table
-          title="Planned results"
-          columns={['Measure', 'Value']}
-          rows={[
-            [<>Out-of-sample net <Term k="sharpe">Sharpe ratio</Term>, AS → AS + LightGBM</>, <Pending key="p">[X] → [Y]</Pending>],
-            ['Paired 95% interval on the Sharpe difference', <Pending key="p">[lo, hi]</Pending>],
-            ['Net PnL and inventory across every test day', <Pending key="p">pending</Pending>],
-            [<><Term k="adverse">Adverse selection</Term> one second after our fills</>, <Pending key="p">pending</Pending>],
-            ['Ablations: latency, fees, cancel model, feature groups', <Pending key="p">pending</Pending>],
-            ['Engine throughput and add-order latency against the reference', <Pending key="p">pending</Pending>],
-          ]}
-        />
+        <FinalResults results={data} stage="test" />
       </section>
       <section aria-labelledby="bs-h">
         <div className="dsec">
@@ -54,8 +71,8 @@ export function Evaluation() {
             <Term k="bootstrap">block bootstrap</Term> resamples runs of consecutive minutes instead.
           </p>
         </div>
-        <Figure n="4.1" illustrative caption="A stationary block bootstrap on 240 synthetic minutes. Change the block length and compare the interval width.">
-          <LazyFigure ratio={2} label="Figure 4.1">
+        <Figure n={study ? '4.3' : '4.1'} illustrative caption="A stationary block bootstrap on 240 synthetic minutes. Change the block length and compare the interval width.">
+          <LazyFigure ratio={2} label={study ? 'Figure 4.3' : 'Figure 4.1'}>
             <BootstrapAnimation />
           </LazyFigure>
         </Figure>

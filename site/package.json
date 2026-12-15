@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test:sim": "node scripts/test-sim.mjs"
+    "test:sim": "node scripts/test-sim.mjs",
+    "test:results": "node scripts/test-results.mjs"
   },
   "dependencies": {
     "@fontsource-variable/newsreader": "5.3.1",

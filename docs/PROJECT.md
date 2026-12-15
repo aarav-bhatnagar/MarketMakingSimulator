@@ -502,6 +502,8 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | The headline claim needs both the block-bootstrap interval and the exact day-level Wilcoxon test | Either one; the bootstrap alone | With 8 dates the minute bootstrap leans on asymptotics, and the Wilcoxon test alone ignores the size of the difference. Requiring both can only lower the false-positive rate. |
 | 2026-12-15 | Development trials are collected by a script; purposes are written by hand in `configs/dev_trial_notes.json` | A list kept by hand | A run without a purpose stops the script, so no trial is left out silently. |
 | 2026-12-15 | BLAKE2b for Python input hashes | SHA-256 as in `mmsim` | `data/hashes.json` already holds BLAKE2b hashes of the data files, so nothing has to be hashed twice. |
+| 2026-12-15 | M10: `export_site.py` writes every published result into one schema with a run ID and a `stage` (development or test). The site build checks each field and refuses unknown ones, a development day labelled as test, and any series finer than 10 minutes | One file format per chart; a check in Python only | One schema lets the final test result appear without new page code, and the page says pending until then. A check in the build also covers files edited by hand. |
+| 2026-12-15 | Development studies are not shown on the site; they stay in this report and `results/summary/` | Results explorer of the AS tuning runs on the Evaluation page | The site is for results worth reporting. The tuning study (`20261215T133048Z_tune-as1`, no eligible setting profitable) is documented in `results/summary/dev_tuning_as.md`. |
 
 ## 14. Timeline
 
