@@ -199,6 +199,12 @@ Smoke run (dev day, defaults in `configs/as_default.json`, untuned, first 90 min
 
 Provenance and open checks (2026-12-15): these runs used the then-uncommitted M5 code on top of `c620c65`; their meta.json wrongly says `git_dirty: false` because the check ignored untracked files (fixed afterwards; no simulation code changed). They must be repeated from a committed build before being cited. Windows Device Guard then blocked newly built executables, so three things are not verified: the rerun from a commit, the ASan test run with `strategy_as`, and the `fill_matched` arm, which compiles but has never been run. *Update, same day:* the last two are now verified (§9, Audit M5); the rerun from a commit is still open.
 
+**Dev-day tuning, AS only (2026-12-15, run `20261215T133048Z_tune-as1`).** 33 settings on four days per symbol. Widening cuts the loss from thousands of USDT a day to tens, but no setting with at least 100 fills on every day is profitable at base fees. Between 0 and 3 bp of extra half-spread, the 1 s adverse move grows as fast as the spread captured. Tables and the proposed grid: `results/summary/dev_tuning_as.md`.
+
+![Net PnL per day against quote width](images/dev_tuning_as.png)
+
+*Development days, not a test result. AS only, base fees, γ = 0.1 per bp, 1-tick requote. Run `20261215T133048Z_tune-as1`.*
+
 Still pending (M6–M8):
 - the feature set and why each feature is there;
 - labels and horizon choice;
@@ -464,6 +470,11 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | Ledger lock: a lock file created exclusively, as Python already did | OS file locks (`LockFileEx`, `flock`) | The same few lines work in both languages. A crash can leave the file behind; the error message says to delete it. |
 | 2026-12-15 | `execsmoke` refuses test days outright | Give it the prereg options | It is a smoke test with its own quoter, which can never equal the pre-registered one. |
 | 2026-12-15 | Site redesign: a short landing page that opens with the order-book surface and the browser simulator, then one figure per topic; the detail moves to five sub-pages built as separate Vite entries | Keep one long page and trim it; a client-side router | The single page ran to about 5,200 visible words, too many for a first reading. Real HTML files give each topic a working URL on GitHub Pages without a fallback page, and WebAssembly loads only where it is used. Illustrative, synthetic and pending labels are kept |
+| 2026-12-15 | M5 tuning: widening, γ and the requote threshold are set in bp and converted with the mid at the end of the day's warm-up | Grids in ticks | One grid means the same on BTC and ETH and at every price level. The warm-up mid is known before scoring, so there is no lookahead. |
+| 2026-12-15 | M5 tuning: fill floor of 100 maker fills on every day used for the choice | No floor; 50 or 200 | SPEC §8 gives no number. It was set before the grid ran but after two trial runs. 50 and 200 also leave no profitable setting; 200 gives the same choices. |
+| 2026-12-15 | M5 tuning: no AS setting that meets the floor is profitable at base fees on the dev days; fees and the fill model stay unchanged | Lower the maker fee; drop the floor | Best eligible: BTC −35.6 and ETH −53.5 USDT/day (run `20261215T133048Z_tune-as1`, `results/summary/dev_tuning_as.md`). The positive means at 5-8 bp rest on few fills and price direction. |
+| 2026-12-15 | Proposed for the pre-registration (not frozen): 32 configurations per arm, both with the extra half-spread; AS gets a finer width grid, AS+ML spends on α | AS grid × α grid for AS+ML | With the product grid, AS+ML gets more tries than AS and gains from selection alone. `check_grid_parity` refuses unequal counts. SPEC §7 still has the old wording. |
+| 2026-12-15 | `tune.py` copies `mmsim.exe` into the study directory, limits workers by free memory and refuses non-dev days itself | Run `bin/release` directly; a fixed worker count | A rebuild cannot change a running study. A day takes 2.5-4.5 GB in memory. The day check does not depend on the binary. |
 
 ## 14. Timeline
 
@@ -481,6 +492,7 @@ Known from the design, and to be expanded with evidence:
 | M5 audit fixes | 2026-12-15 | (uncommitted) | Test-day guard and ledger, cancel-first message order, flagged `fill_matched`, whole-minute series, independent inventory PnL; 128 test cases, ASan clean; full-day BTC d1 result unchanged |
 | Test-day protection | 2026-12-15 | (uncommitted) | Shared ledger schema, prereg and selection enforced field by field, relabelled files refused; 135 C++ cases (debug and ASan) and 137 pytest cases pass |
 | M11 Browser simulator | 2026-12-15 | (uncommitted) | Shared day loop, WebAssembly build, site landing page, Try it on a synthetic market (241,866 events, 1.0 MB, seed 11); bit-identical to native `mmsim` in four configurations; under 0.1 s per run in headless Chrome |
+| M5 dev-day tuning, AS only | 2026-12-15 | (uncommitted) | `tune.py`; 264 full-day runs on d1-d4 in 119 min; no eligible setting profitable at base fees (run `20261215T133048Z_tune-as1`) |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:
