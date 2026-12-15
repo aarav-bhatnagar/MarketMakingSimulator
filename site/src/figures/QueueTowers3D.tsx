@@ -276,7 +276,7 @@ function drawTowers(
   const a = -0.3 + 0.1 * Math.sin(t * 0.012) + v.yaw
   const ca = Math.cos(a)
   const sa = Math.sin(a)
-  const SC = 72 * v.zoom
+  const SC = 80 * v.zoom
   const CX = 552
   const CY = 398 - (v.zoom - 1) * 120
   const K = Math.max(0.12, 0.42 + v.pitch * 0.45)
@@ -528,13 +528,19 @@ function drawTowers(
   )
 
   // order-flow log
-  text(ctx, 'ORDER FLOW, NEWEST FIRST', 808, 38, { size: 12, fill: C.muted, weight: 500, ls: 0.06, minor: true })
+  if (S.log.length) text(ctx, 'ORDER FLOW, NEWEST FIRST', 808, 38, { size: 12, fill: C.muted, weight: 500, ls: 0.06, minor: true })
   S.log.forEach((e, k) => {
     const y = 60 + k * 19
     text(ctx, e.k, 808, y, { size: 12, fill: e.kc, family: FONT.mono, minor: true })
     text(ctx, e.txt, 872, y, { size: 12, fill: k === 0 ? C.ink : C.ink3, family: FONT.mono, minor: true })
   })
 }
+
+/** Phone layout: the read-out, then the towers cropped to their own width. */
+const STACK = [
+  { x: 16, y: 20, w: 560, h: 84 },
+  { x: 160, y: 130, w: 880, h: 410, maxScale: 1 },
+]
 
 const MODELS: { k: CancelModel; label: string; note: string }[] = [
   { k: 'front', label: 'front', note: 'optimistic' },
@@ -550,19 +556,18 @@ export default function QueueTowers3D() {
   const [auto, setAuto] = useState(() => !prefersReducedMotion())
   const [settling, setSettling] = useState(false)
   const [model, setModel] = useState<CancelModel>('uniform')
-  const [ahead, setAhead] = useState<number | null>(null)
   const [change, setChange] = useState<string>(
-    'Pause the flow, then send one event at a time and watch the number of lots ahead of our order.',
+    'Send an event and watch the volume ahead of our order.',
   )
   const [startTick] = useState(() => (prefersReducedMotion() ? 40 : 0))
   const simRef = useRef<QueueSim | null>(null)
   const getSim = () => (simRef.current ??= new QueueSim())
-  const lastAhead = useRef<number | null | undefined>(undefined)
   const { tip, offer } = useTip()
   const orbitRef = useRef<ReturnType<typeof useOrbit> | null>(null)
-  const { canvasRef, timeRef, repaint } = useCanvasFigure({
+  const { canvasRef, timeRef, repaint, toLogical, toPercent } = useCanvasFigure({
     width: W,
     height: H,
+    stack: { width: 880, panels: STACK },
     running: auto || (settling && !reduced),
     initialTime: startTick * TICK_MS,
     draw: (ctx, ms) => {
@@ -576,14 +581,9 @@ export default function QueueTowers3D() {
       if (sim.tick < target) sim.tick = target // after a long stall, don't fast-forward
       const o = orbitRef.current
       drawTowers(ctx, sim, ms / TICK_MS, o ? o.view.current : { yaw: 0, pitch: 0, zoom: 1 }, o?.hover.current ?? null, offer)
-      const a = sim.ahead()
-      if (a !== lastAhead.current) {
-        lastAhead.current = a
-        setAhead(a)
-      }
     },
   })
-  const orbit = useOrbit(canvasRef, { width: W, onChange: () => repaint(), yawRange: [-1.1, 1.1] })
+  const orbit = useOrbit(canvasRef, { width: W, onChange: () => repaint(), yawRange: [-1.1, 1.1], toLogical })
   useLayoutEffect(() => {
     orbitRef.current = orbit
   })
@@ -643,106 +643,53 @@ export default function QueueTowers3D() {
           ref={canvasRef}
           className="fig-canvas fig-orbit"
           tabIndex={0}
-          style={{ aspectRatio: `${W} / ${H}` }}
           role="img"
           aria-roledescription="interactive 3-D chart"
           aria-label="Illustrative simulation of price-time priority in a matching engine. Ten price levels around the mid are drawn as three-dimensional towers, bids in blue on the left and asks in vermilion on the right. Each block is one resting order, its height proportional to size, with the front of the queue at the bottom. Market sells consume the best bid from the front, new orders join at the top, cancels remove blocks, and our order, outlined in vermilion, moves forward until it is filled. Drag or use the arrow keys to rotate."
         />
-        <CanvasTip tip={tip} width={W} height={H} />
+        <CanvasTip tip={tip} width={W} height={H} toPercent={toPercent} />
       </div>
-      <div className="fig-panel">
-        <dl className="readouts" aria-live="polite">
-          <div>
-            <dt>Volume ahead of us</dt>
-            <dd>{ahead === null ? 'filled' : ahead + ' lots'}</dd>
-          </div>
-          <div>
-            <dt>Cancel model</dt>
-            <dd>{model}</dd>
-          </div>
-          <div>
-            <dt>Order flow</dt>
-            <dd>{auto ? 'random, playing' : 'paused, by hand'}</dd>
-          </div>
-        </dl>
-        <p className="change-line" aria-live="polite">
-          <span className="k">WHAT JUST HAPPENED</span>
-          {change}
-        </p>
-        <div className="ctl-grid">
-          <span className="ctl-label" id="qt-send">
-            SEND ONE EVENT TO BID 1
-          </span>
-          <div className="btn-row" role="group" aria-labelledby="qt-send">
-            <button type="button" className="btn btn-sq" onClick={() => stepEvent('trade')}>
-              Market sell
-            </button>
-            <button type="button" className="btn btn-sq" onClick={() => stepEvent('cancel')}>
-              Cancel
-            </button>
-            <button type="button" className="btn btn-sq" onClick={() => stepEvent('add')}>
-              New order
-            </button>
-          </div>
-          <span className="ctl-label" id="qt-model">
-            CANCEL MODEL (SPEC §5)
-          </span>
-          <div role="group" aria-labelledby="qt-model" className="seg-group">
-            {MODELS.map((m) => (
-              <button
-                key={m.k}
-                type="button"
-                className="btn btn-seg btn-sm"
-                aria-pressed={model === m.k}
-                onClick={() => chooseModel(m.k)}
-              >
-                {m.label} <span className="small">({m.note})</span>
-              </button>
-            ))}
-          </div>
-          <span className="ctl-label" id="qt-flow">
-            ORDER FLOW
-          </span>
-          <div className="btn-row" role="group" aria-labelledby="qt-flow">
-            <button
-              type="button"
-              className="btn btn-ghost"
-              aria-pressed={!auto}
-              onClick={() => {
-                setAuto(!auto)
-                getSim().auto = !auto
-              }}
-            >
-              {auto ? 'Pause flow' : 'Play flow'}
-            </button>
-            <button type="button" className="btn btn-ghost" onClick={restart}>
-              Restart
-            </button>
-          </div>
+      <div className="fig-ctl">
+        <div className="btn-row" role="group" aria-label="Send one event to the best bid">
+          <span className="ctl-label">Send</span>
+          <button type="button" className="btn" onClick={() => stepEvent('trade')}>
+            Market sell
+          </button>
+          <button type="button" className="btn" onClick={() => stepEvent('cancel')}>
+            Cancel
+          </button>
+          <button type="button" className="btn" onClick={() => stepEvent('add')}>
+            New order
+          </button>
         </div>
-        <div className="fig-note">
-          <span className="strong">Illustrative simulation of price-time priority.</span> Each block is one resting
-          order; height is proportional to size; the front of each queue is at the bottom. Hover a block for its place
-          in line.
-          <span className="swatches">
-            <span>
-              <i className="sw" style={{ background: lit(216, 56, 57) }} />
-              bids
-            </span>
-            <span>
-              <i className="sw" style={{ background: lit(12, 58, 57) }} />
-              asks
-            </span>
-            <span>
-              <i className="sw sw-ours" />
-              our order
-            </span>
-          </span>
+        <div role="group" aria-label="Where cancels occur in the queue" className="seg-group">
+          <span className="ctl-label">Cancels from</span>
+          {MODELS.map((m) => (
+            <button key={m.k} type="button" className="btn btn-seg" aria-pressed={model === m.k} title={m.note} onClick={() => chooseModel(m.k)}>
+              {m.label}
+            </button>
+          ))}
         </div>
-        <div className="fig-bar">
+        <div className="btn-row">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setAuto(!auto)
+              getSim().auto = !auto
+            }}
+          >
+            {auto ? 'Pause' : 'Play'}
+          </button>
+          <button type="button" className="btn" onClick={restart}>
+            Restart
+          </button>
           <ViewControls moved={orbit.moved} onReset={orbit.reset} />
         </div>
       </div>
+      <p className="change-line" aria-live="polite">
+        {change}
+      </p>
     </div>
   )
 }

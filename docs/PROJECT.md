@@ -463,6 +463,7 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | `mmsim` derives the experiment ID from a hash of the settings; a `fill_matched` search logs every step but counts once | A name given by the user; one line per search | A name can be changed to hide a repeat. Logging each step keeps aborted searches visible. |
 | 2026-12-15 | Ledger lock: a lock file created exclusively, as Python already did | OS file locks (`LockFileEx`, `flock`) | The same few lines work in both languages. A crash can leave the file behind; the error message says to delete it. |
 | 2026-12-15 | `execsmoke` refuses test days outright | Give it the prereg options | It is a smoke test with its own quoter, which can never equal the pre-registered one. |
+| 2026-12-15 | Site redesign: a short landing page that opens with the order-book surface and the browser simulator, then one figure per topic; the detail moves to five sub-pages built as separate Vite entries | Keep one long page and trim it; a client-side router | The single page ran to about 5,200 visible words, too many for a first reading. Real HTML files give each topic a working URL on GitHub Pages without a fallback page, and WebAssembly loads only where it is used. Illustrative, synthetic and pending labels are kept |
 
 ## 14. Timeline
 
@@ -479,7 +480,7 @@ Known from the design, and to be expanded with evidence:
 | M5 AS baseline (C++) | 2026-12-15 | (worktree branch) | `strategy_as` + `mmsim` (JSON config, run dir, flat/fill-matched arms); 1 h BTC d1 smoke run; not ticked (dev-day tuning pending) |
 | M5 audit fixes | 2026-12-15 | (uncommitted) | Test-day guard and ledger, cancel-first message order, flagged `fill_matched`, whole-minute series, independent inventory PnL; 128 test cases, ASan clean; full-day BTC d1 result unchanged |
 | Test-day protection | 2026-12-15 | (uncommitted) | Shared ledger schema, prereg and selection enforced field by field, relabelled files refused; 135 C++ cases (debug and ASan) and 137 pytest cases pass |
-| M11 Browser simulator | 2026-12-15 | (uncommitted) | Shared day loop, WebAssembly build, site §8 on a synthetic market (241,866 events, 1.0 MB, seed 11); bit-identical to native `mmsim` in four configurations; under 0.1 s per run in headless Chrome |
+| M11 Browser simulator | 2026-12-15 | (uncommitted) | Shared day loop, WebAssembly build, site landing page, Try it on a synthetic market (241,866 events, 1.0 MB, seed 11); bit-identical to native `mmsim` in four configurations; under 0.1 s per run in headless Chrome |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:

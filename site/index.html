@@ -1,31 +1,16 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#FDFDFB" />
-    <script>
-      // Theme before first paint: stored choice (Nav toggle), else the system preference.
-      ;(function () {
-        var t = null
-        try {
-          t = localStorage.getItem('mmsim-theme')
-        } catch (e) {}
-        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-        document.documentElement.setAttribute('data-theme', t)
-      })()
-    </script>
+    <!-- head: shared tags, added by the page-head plugin in vite.config.ts -->
     <meta
       name="description"
-      content="Working paper: order-book signals (LightGBM) for Avellaneda–Stoikov market making, evaluated walk-forward in an event-driven C++ simulator on real Binance BTC and ETH data."
+      content="Does a one-second price forecast raise a market maker's profit after latency, queue position and fees? A C++ simulator on real Binance order books, with an in-browser demo."
     />
     <title>Learning to quote: order-book signals for Avellaneda–Stoikov market making</title>
   </head>
   <body>
     <div id="root"></div>
     <noscript>This working paper needs JavaScript for its figures.</noscript>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="/src/entries/home.tsx"></script>
   </body>
 </html>

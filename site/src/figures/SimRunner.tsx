@@ -4,7 +4,7 @@ import { FONT, line, text, useCanvasFigure, useElementWidth } from '../lib/canva
 import { C, useTheme } from '../lib/theme'
 import type { Tip } from '../lib/orbit'
 import {
-  CANCEL_MODELS, FILL, FILL_COLS, TRACE, TRACE_COLS, type FromWorker, type SimParams, type SimResult, type DemoManifest, type ToWorker,
+  CANCEL_MODELS, FILL, FILL_COLS, TRACE, TRACE_COLS, type FromWorker, type SimParams, type SimResult, type SimSummary, type DemoManifest, type ToWorker,
 } from '../sim/types'
 
 // The browser simulator (SPEC §10 C): controls, a Web Worker run of the C++ engine, and the
@@ -18,12 +18,12 @@ const SPANS = [
   { s: 10, label: '10 s' },
   { s: 60, label: '1 min' },
   { s: 180, label: '3 min' },
-  { s: 0, label: 'Whole run' },
+  { s: 0, label: 'All' },
 ]
 const CANCELS = [
   { v: CANCEL_MODELS.uniform, label: 'Uniform' },
-  { v: CANCEL_MODELS.front, label: 'Front (optimistic)' },
-  { v: CANCEL_MODELS.back, label: 'Back (pessimistic)' },
+  { v: CANCEL_MODELS.front, label: 'Front' },
+  { v: CANCEL_MODELS.back, label: 'Back' },
 ]
 const DEFAULTS: Omit<SimParams, 'warmup_min'> = {
   gamma: 1e-3,
@@ -76,12 +76,12 @@ interface View {
   start: number
 }
 
-const PRICE_H = 260
-const SMALL_H = 84
-const GAP_H = 44
-const GAP1 = 64 // room for the time labels of the top panel
-const TOP = 24
-const HEIGHT = TOP + PRICE_H + GAP1 + GAP_H + 2 * SMALL_H + 28
+const PRICE_H = 222
+const SMALL_H = 58
+const GAP_H = 32
+const GAP1 = 50 // room for the time labels of the top panel
+const TOP = 20
+const HEIGHT = TOP + PRICE_H + GAP1 + GAP_H + 2 * SMALL_H + 22
 
 function ChartCanvas({ result, manifest, width, view, setView }: {
   result: SimResult
@@ -159,7 +159,7 @@ function ChartCanvas({ result, manifest, width, view, setView }: {
     }
 
     // price window
-    title('Synthetic market: mid price, our quotes and fills', 12)
+    title('Synthetic price, our quotes and fills', 11)
     let e: [number, number] = [Infinity, -Infinity]
     for (const col of [TRACE.mid_ticks, TRACE.bid_ticks, TRACE.ask_ticks]) e = extent(trace, col, i0, i1, e)
     const pad = Math.max(2, (e[1] - e[0]) * 0.06)
@@ -197,9 +197,9 @@ function ChartCanvas({ result, manifest, width, view, setView }: {
 
     // whole-run panels, with the window above marked
     const small = (y: number, name: string, col: number, k: number, fmt: (v: number) => string, stepped: boolean) => {
-      title(name, y - 12)
+      title(name, y - 10)
       if (span) {
-        ctx.fillStyle = C.band
+        ctx.fillStyle = C.soft
         ctx.fillRect(ox(t0 + s0 * 1e6), y, ox(t0 + (s0 + spanS) * 1e6) - ox(t0 + s0 * 1e6), SMALL_H)
       }
       const [lo, hi] = extent(trace, col, 0, n, [0, 0])
@@ -209,8 +209,8 @@ function ChartCanvas({ result, manifest, width, view, setView }: {
       if (span)
         for (const b of [s0, s0 + spanS]) line(ctx, ox(t0 + b * 1e6), y, ox(t0 + b * 1e6), y + SMALL_H, C.neutral)
     }
-    small(y2, 'Inventory, whole run (units)', TRACE.position_lots, lot, (v) => num(v, 3), true)
-    small(y3, 'Net PnL marked to mid, whole run', TRACE.equity, 1, (v) => num(v, 0), false)
+    small(y2, 'Inventory, whole run', TRACE.position_lots, lot, (v) => num(v, 3), true)
+    small(y3, 'Net PnL, whole run', TRACE.equity, 1, (v) => num(v, 0), false)
     timeAxis(y3 + SMALL_H, t0, total, ox)
 
     if (hover !== null) {
@@ -254,13 +254,6 @@ function ChartCanvas({ result, manifest, width, view, setView }: {
   const s = result.summary
   return (
     <div className="sim-chart">
-      <div className="fig-legend" aria-hidden="true">
-        <span><i className="sim-key" style={{ background: C.ink }} />mid</span>
-        <span><i className="sim-key" style={{ background: C.bid }} />our bid</span>
-        <span><i className="sim-key" style={{ background: C.ask }} />our ask</span>
-        <span><svg width="11" height="10"><path d="M5.5 0 11 10H0z" fill={C.bid} /></svg>we bought</span>
-        <span><svg width="11" height="10"><path d="M5.5 10 11 0H0z" fill={C.ask} /></svg>we sold</span>
-      </div>
       <div className="sim-canvas">
         <canvas
           ref={canvasRef}
@@ -280,30 +273,31 @@ function ChartCanvas({ result, manifest, width, view, setView }: {
         />
         <CanvasTip tip={tip} width={width} height={HEIGHT} />
       </div>
-      <div className="ctl-grid">
-        <span className="ctl-label" id="sim-span">TOP PANEL SHOWS</span>
-        <div className="seg-group" role="group" aria-labelledby="sim-span">
+      <div className="sim-window">
+        <div className="seg-group" role="group" aria-label="Length of the top panel">
           {SPANS.map((o) => (
             <button key={o.label} type="button" className="btn btn-seg" aria-pressed={span === o.s} onClick={() => setView({ span: o.s, start })}>
               {o.label}
             </button>
           ))}
         </div>
-        <label className="ctl-label" htmlFor="sim-start">WINDOW START</label>
-        <div className="ctl-inline">
-          <input
-            id="sim-start"
-            className="range"
-            type="range"
-            min={0}
-            max={Math.max(0, Math.floor(total - spanS))}
-            step={1}
-            value={Math.floor(s0)}
-            disabled={!span}
-            aria-valuetext={clock(t0 + s0 * 1e6)}
-            onChange={(ev) => setStart(Number(ev.target.value))}
-          />
-          <output htmlFor="sim-start" className="mono gb-val">{clock(t0 + s0 * 1e6)}</output>
+        <input
+          className="range"
+          type="range"
+          min={0}
+          max={Math.max(0, Math.floor(total - spanS))}
+          step={1}
+          value={Math.floor(s0)}
+          disabled={!span}
+          aria-label="Start of the top panel"
+          aria-valuetext={clock(t0 + s0 * 1e6)}
+          onChange={(ev) => setStart(Number(ev.target.value))}
+        />
+        <div className="fig-legend" aria-hidden="true">
+          <span><i className="sim-key" style={{ background: C.bid }} />our bid</span>
+          <span><i className="sim-key" style={{ background: C.ask }} />our ask</span>
+          <span><svg width="11" height="10"><path d="M5.5 0 11 10H0z" fill={C.bid} /></svg>bought</span>
+          <span><svg width="11" height="10"><path d="M5.5 10 11 0H0z" fill={C.ask} /></svg>sold</span>
         </div>
       </div>
     </div>
@@ -330,133 +324,154 @@ function Slider({ id, name, sym, index, max, text: shown, onChange }: {
   )
 }
 
-const ROWS: { k: string; f: (r: SimResult, lot: number) => string; strong?: boolean }[] = [
-  { k: 'Net PnL', f: (r) => num(r.summary.pnl_net, 2), strong: true },
-  { k: 'Spread captured', f: (r) => num(r.summary.spread_capture, 2) },
-  { k: 'Inventory PnL', f: (r) => num(r.summary.inventory_pnl, 2) },
-  { k: 'Maker fees', f: (r) => num(-r.summary.maker_fees, 2) },
-  { k: 'Closing the position at the end', f: (r) => num(-(r.summary.eod_walk_cost + r.summary.eod_taker_fee), 2) },
-  { k: 'Maker fills', f: (r) => num(r.summary.fills, 0), strong: true },
-  { k: 'Largest inventory, units', f: (r, lot) => `${num(r.summary.max_abs_q_lots * lot, 3)} of ${num(r.summary.q_max_lots * lot, 3)}` },
-  { k: 'Order size, units', f: (r, lot) => num(r.summary.order_size_lots * lot, 3) },
-  { k: 'Risk aversion γ', f: (r) => String(r.params.gamma) },
-  { k: 'Latency, ms', f: (r) => String(r.params.latency_us / 1000) },
-  { k: 'Maker fee, bp', f: (r) => num(r.params.maker_bps, 1) },
-  { k: 'Cancel model', f: (r) => (CANCELS.find((c) => c.v === r.params.cancel_model)?.label ?? '').split(' ')[0] },
-  { k: 'Imbalance signal weight α', f: (r) => r.params.alpha.toFixed(1) },
+/** The accounting of a run: the first four add up to the net PnL. */
+const TILES: { k: string; f: (s: SimSummary) => number; d: number; strong?: boolean }[] = [
+  { k: 'Spread earned', f: (s) => s.spread_capture, d: 1 },
+  { k: 'Inventory', f: (s) => s.inventory_pnl, d: 1 },
+  { k: 'Maker fees', f: (s) => -s.maker_fees, d: 1 },
+  { k: 'Closing cost', f: (s) => -(s.eod_walk_cost + s.eod_taker_fee), d: 1 },
+  { k: 'Net PnL', f: (s) => s.pnl_net, d: 1, strong: true },
+  { k: 'Fills', f: (s) => s.fills, d: 0 },
 ]
+
+const signed = (v: number, d: number) => (v > 0 && d > 0 ? '+' : '') + num(v, d)
 
 export default function SimRunner({ manifest }: { manifest: DemoManifest }) {
   useTheme()
   const [p, setP] = useState(DEFAULTS)
-  const [runs, setRuns] = useState<{ now: SimResult; prev: SimResult | null } | null>(null)
-  const [status, setStatus] = useState<string | null>(null) // text while busy
+  // `base` is the first run, at the default settings; every later run is compared with it.
+  const [runs, setRuns] = useState<{ now: SimResult; base: SimResult } | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const worker = useRef<Worker | null>(null)
+  // The engine starts by itself, except on a connection that asks to save data.
+  const [on, setOn] = useState(() => !(navigator as { connection?: { saveData?: boolean } }).connection?.saveData)
+  const worker = useRef<{ w: Worker; busy: boolean; next: SimParams | null } | null>(null)
 
   useEffect(
     () => () => {
-      worker.current?.terminate()
+      worker.current?.w.terminate()
       worker.current = null
     },
     [],
   )
 
-  const run = () => {
-    let w = worker.current
-    if (!w) {
-      w = new Worker(new URL('../sim/worker.ts', import.meta.url), { type: 'module' })
-      worker.current = w
-      w.onmessage = (ev: MessageEvent<FromWorker>) => {
-        const m = ev.data
-        if (m.type === 'status') return setStatus(m.text)
-        setStatus(null)
-        if (m.type === 'error') return setError(m.message)
-        setRuns((r) => ({ now: m.result, prev: r?.now ?? null }))
+  // A run takes about 0.1 s, so each change of a control starts one. While one is running only
+  // the latest settings are kept.
+  useEffect(() => {
+    if (!on) return
+    const id = window.setTimeout(() => {
+      const params: SimParams = { ...p, warmup_min: manifest.warmup_min }
+      let c = worker.current
+      if (!c) {
+        c = { w: new Worker(new URL('../sim/worker.ts', import.meta.url), { type: 'module' }), busy: false, next: null }
+        const me = c
+        worker.current = c
+        const post = (q: SimParams) => {
+          me.busy = true
+          const msg: ToWorker = { type: 'run', base: import.meta.env.BASE_URL, params: q }
+          me.w.postMessage(msg)
+        }
+        me.w.onmessage = (ev: MessageEvent<FromWorker>) => {
+          const m = ev.data
+          if (m.type === 'status') return
+          me.busy = false
+          if (m.type === 'error') setError(m.message)
+          else {
+            setError(null)
+            setRuns((r) => ({ now: m.result, base: r?.base ?? m.result }))
+          }
+          if (me.next) {
+            const q = me.next
+            me.next = null
+            post(q)
+          }
+        }
+        me.w.onerror = () => {
+          setError('the simulation worker could not start')
+          me.w.terminate()
+          worker.current = null
+          setOn(false)
+        }
+        post(params)
+      } else if (c.busy) c.next = params
+      else {
+        c.busy = true
+        const msg: ToWorker = { type: 'run', base: import.meta.env.BASE_URL, params }
+        c.w.postMessage(msg)
       }
-      w.onerror = () => {
-        setStatus(null)
-        setError('the simulation worker could not start')
-        worker.current?.terminate()
-        worker.current = null
-      }
-    }
-    setError(null)
-    setStatus('Starting')
-    const msg: ToWorker = { type: 'run', base: import.meta.env.BASE_URL, params: { ...p, warmup_min: manifest.warmup_min } }
-    w.postMessage(msg)
-  }
+    }, 80)
+    return () => window.clearTimeout(id)
+  }, [p, on, manifest])
 
   const set = (d: Partial<typeof DEFAULTS>) => setP((o) => ({ ...o, ...d }))
   const pick = (arr: number[], v: number) => Math.max(0, arr.indexOf(v))
-  const changed = runs && (Object.keys(p) as (keyof typeof p)[]).some((k) => p[k] !== runs.now.params[k])
   const now = runs?.now
-  const note = error
-    ? `The run failed: ${error}.`
-    : status
-      ? `${status}.`
-      : now
-        ? changed
-          ? 'Settings changed. The results shown are from the previous settings until you run again.'
-          : `Run complete. ${manifest.n_events.toLocaleString('en-US')} events in ${num(now.wall_ms, 0)} ms on this device, ${num(manifest.n_events / now.wall_ms / 1000, 1)} million events per second.`
-        : `The first run downloads ${((manifest.files['slice.bin.gz'].bytes + manifest.files['signal.bin.gz'].bytes + 1.4e5) / 1e6).toFixed(1)} MB.`
+  const isBase = (Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[]).every((k) => p[k] === DEFAULTS[k])
+  const size = ((manifest.files['slice.bin.gz'].bytes + manifest.files['signal.bin.gz'].bytes + 1.4e5) / 1e6).toFixed(1)
 
   return (
     <div className="sim">
       <div className="sim-controls">
         <Slider id="sim-g" name="Risk aversion" sym="γ" index={pick(GAMMAS, p.gamma)} max={GAMMAS.length - 1} text={String(p.gamma)} onChange={(i) => set({ gamma: GAMMAS[i] })} />
-        <Slider id="sim-l" name="Order and cancel latency" index={pick(LATENCIES_MS, p.latency_us / 1000)} max={LATENCIES_MS.length - 1} text={`${p.latency_us / 1000} ms`} onChange={(i) => set({ latency_us: LATENCIES_MS[i] * 1000 })} />
+        <Slider id="sim-a" name="Signal weight" sym="α" index={Math.round(p.alpha * 10)} max={20} text={p.alpha.toFixed(1)} onChange={(i) => set({ alpha: i / 10 })} />
+        <Slider id="sim-l" name="Latency" index={pick(LATENCIES_MS, p.latency_us / 1000)} max={LATENCIES_MS.length - 1} text={`${p.latency_us / 1000} ms`} onChange={(i) => set({ latency_us: LATENCIES_MS[i] * 1000 })} />
         <Slider id="sim-f" name="Maker fee" index={(p.maker_bps + 1) * 2} max={10} text={`${num(p.maker_bps, 1)} bp`} onChange={(i) => set({ maker_bps: i / 2 - 1 })} />
-        <Slider id="sim-n" name="Order size" index={pick(NOTIONALS, p.order_notional)} max={NOTIONALS.length - 1} text={`${p.order_notional.toLocaleString('en-US')}`} onChange={(i) => set({ order_notional: NOTIONALS[i] })} />
+        <Slider id="sim-n" name="Order size" index={pick(NOTIONALS, p.order_notional)} max={NOTIONALS.length - 1} text={p.order_notional.toLocaleString('en-US')} onChange={(i) => set({ order_notional: NOTIONALS[i] })} />
         <Slider id="sim-q" name="Inventory limit" index={p.q_max_units - 1} max={19} text={`${p.q_max_units} orders`} onChange={(i) => set({ q_max_units: i + 1 })} />
-        <Slider id="sim-a" name="Imbalance signal" sym="α" index={Math.round(p.alpha * 10)} max={20} text={p.alpha.toFixed(1)} onChange={(i) => set({ alpha: i / 10 })} />
         <div className="sim-cancel">
-          <span id="sim-c">Where cancels ahead of us occur in the queue</span>
-          <div className="btn-row" role="group" aria-labelledby="sim-c">
+          <span id="sim-c">Where cancels occur in the queue</span>
+          <div className="seg-group" role="group" aria-labelledby="sim-c">
             {CANCELS.map((c) => (
-              <button key={c.v} type="button" className="btn btn-sq" aria-pressed={p.cancel_model === c.v} onClick={() => set({ cancel_model: c.v })}>
+              <button key={c.v} type="button" className="btn btn-seg" aria-pressed={p.cancel_model === c.v} onClick={() => set({ cancel_model: c.v })}>
                 {c.label}
               </button>
             ))}
           </div>
         </div>
-      </div>
-      <div className="sim-run">
-        <button type="button" className="btn btn-solid-outline" onClick={run} disabled={status !== null}>
-          Run
-        </button>
-        <button type="button" className="btn" onClick={() => setP(DEFAULTS)}>
-          Reset settings
-        </button>
-        <p className="fig-note" role="status">{note}</p>
-      </div>
-      {now && (
-        <div className="sim-results">
-          <Chart result={now} manifest={manifest} />
-          <table className="sim-table">
-            <caption>Synthetic market with untuned settings. These numbers are not evidence of performance.</caption>
-            <thead>
-              <tr>
-                <th scope="col">Measure</th>
-                <th scope="col">This run</th>
-                <th scope="col">Previous run</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ROWS.map((r) => (
-                <tr key={r.k} className={r.strong ? 'strong' : undefined}>
-                  <th scope="row">{r.k}</th>
-                  <td>{r.f(now, manifest.lot_size)}</td>
-                  <td>{runs.prev ? r.f(runs.prev, manifest.lot_size) : '–'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!(now.summary.ledger_ok && now.summary.engine_ok && now.summary.qmax_ok) && (
-            <p className="fig-note" role="alert">An internal accounting check failed in this run, so its numbers should not be used.</p>
-          )}
+        <p className="sim-hint">Each change reruns the engine. Start with the maker fee, the largest cost at the default settings.</p>
+        <div className="sim-foot">
+          <button type="button" className="btn" disabled={isBase} onClick={() => setP(DEFAULTS)}>
+            Reset
+          </button>
+          <p role="status">
+            {error
+              ? `The run failed: ${error}.`
+              : now
+                ? `${manifest.n_events.toLocaleString('en-US')} events in ${num(now.wall_ms, 0)} ms on this device`
+                : on
+                  ? 'Starting the engine'
+                  : `The engine and its market are a ${size} MB download`}
+          </p>
         </div>
-      )}
+      </div>
+      <div className="sim-results">
+        {now ? (
+          <>
+            <dl className="sim-tiles">
+              {TILES.map((t) => (
+                <div key={t.k} className={t.strong ? 'strong' : undefined}>
+                  <dt>{t.k}</dt>
+                  <dd>{signed(t.f(now.summary), t.d)}</dd>
+                  <dd className="sim-was">{now === runs.base ? '\u00a0' : `default ${signed(t.f(runs.base.summary), t.d)}`}</dd>
+                </div>
+              ))}
+            </dl>
+            <Chart result={now} manifest={manifest} />
+            {!(now.summary.ledger_ok && now.summary.engine_ok && now.summary.qmax_ok) && (
+              <p role="alert">An internal accounting check failed in this run, so its numbers should not be used.</p>
+            )}
+          </>
+        ) : (
+          <div className="fig-placeholder sim-empty">
+            {on ? (
+              <span>Running…</span>
+            ) : (
+              <button type="button" className="btn" onClick={() => setOn(true)}>
+                Run the simulator
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

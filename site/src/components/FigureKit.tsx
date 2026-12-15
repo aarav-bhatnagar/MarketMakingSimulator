@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react'
 import type { Tip } from '../lib/orbit'
 
 /** HTML tooltip over a canvas; (x, y) are logical canvas coordinates. */
@@ -34,25 +33,15 @@ export function CanvasTip({
   )
 }
 
-/** Reset-view button and the gesture hint shared by the 3-D figures. */
-export function ViewControls({
-  moved,
-  onReset,
-  extra,
-}: {
-  moved: boolean
-  onReset: () => void
-  extra?: ReactNode
-}) {
-  return (
-    <div className="view-ctl">
-      <button type="button" className="btn btn-sq" onClick={onReset} disabled={!moved} aria-label="Reset the 3-D view">
-        Reset view
-      </button>
-      <span className="view-hint">
-        Drag to rotate · pinch, or click then scroll, to zoom · arrow keys and +/− when focused
-        {extra}
-      </span>
-    </div>
+/** Gesture hint shared by the 3-D figures; the reset button appears once the view has moved. */
+export function ViewControls({ moved, onReset }: { moved: boolean; onReset: () => void }) {
+  return moved ? (
+    <button type="button" className="btn" onClick={onReset}>
+      Reset view
+    </button>
+  ) : (
+    <span className="view-hint" title="Arrow keys also rotate; + and − zoom a focused figure">
+      Drag to rotate
+    </span>
   )
 }

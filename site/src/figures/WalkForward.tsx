@@ -72,12 +72,11 @@ const StaticLayer = memo(function StaticLayer({ narrow, fs }: { narrow: boolean;
       <text x="672" y="422" textAnchor="end" className="svg-mono" fontSize={fs(11)} fill={C.ink3}>2025-11-01</text>
       {!narrow && (
         <>
-          <text x="404" y="422" textAnchor="middle" fontSize="12" fill={C.ink2}>One day per month · ~30-day gaps unobserved · marks widened</text>
-      <text x="404" y="440" textAnchor="middle" fontSize="12" fill={C.muted}>Each day is simulated on its own; bootstrap blocks never cross a day boundary.</text>
+          <text x="404" y="422" textAnchor="middle" fontSize="12" fill={C.ink2}>one day per month</text>
         </>
       )}
       <line x1="800" y1="14" x2="800" y2="440" stroke={C.rule} />
-      <text x="824" y="24" className="svg-kicker">PROTOCOL · RUN PER SYMBOL</text>
+      <text x="824" y="24" className="svg-kicker">RUN PER SYMBOL</text>
       <rect x="824" y="37" width="14" height="14" fill={C.bid} />
       <text x="845" y="48" fontSize="13" fill={C.ink2}>Train</text>
       <rect x="950" y="37" width="14" height="14" fill={HATCH} />
@@ -90,16 +89,14 @@ const StaticLayer = memo(function StaticLayer({ narrow, fs }: { narrow: boolean;
       <line x1="824" y1="312" x2="1088" y2="312" stroke={C.rule} />
       <rect x={colX(0) - 4} y="74" width={colX(3) + CW - colX(0) + 8} height={rowY(NF - 1) + 34 - 74} fill="none" stroke={C.amber} strokeWidth="1.2" strokeDasharray="5 3" />
       <text x={colX(0) - 2} y={narrow ? 372 : 366} fontSize={fs(11.5)} fontWeight="600" fill={C.amber} stroke={C.paper} strokeWidth="4" paintOrder="stroke" letterSpacing="0.04em">{narrow ? 'DEV DAYS d1–d4' : 'DEV DAYS d1–d4 · NEVER TESTED'}</text>
-      <text x="824" y="420" fontSize="12" fontWeight="600" fill={C.amber}>Dev days d1–d4 (SPEC §7.1)</text>
-      <text x="824" y="437" fontSize="12" fill={C.ink3}>All development happens here; never a test day.</text>
     </>
   )
 })
 
 const RULES = [
-  { n: '1', t: 'Train only on the past', l1: 'Fit on d1 … d(i−2), an expanding', l2: 'window ending before validation.', col: 'bid' as const },
-  { n: '2', t: 'Tune only on validation', l1: 'α, γ and hyperparameters set on', l2: 'd(i−1); AS gets the same search.', col: 'muted' as const },
-  { n: '3', t: 'Test exactly once', l1: 'Traded once with settings frozen.', l2: 'Later folds may train on it.', col: 'ask' as const },
+  { n: '1', t: 'Train only on the past', l1: 'An expanding window.', col: 'bid' as const },
+  { n: '2', t: 'Tune only on validation', l1: 'The day before the test day.', col: 'muted' as const },
+  { n: '3', t: 'Test exactly once', l1: 'Then later folds may train on it.', col: 'ask' as const },
 ]
 
 export default function WalkForward() {
@@ -259,19 +256,18 @@ export default function WalkForward() {
           {RULES.map((d, i) => {
             const on = activeRule === i
             const any = activeRule < 0
-            const y = 114 + 70 * i
+            const y = 122 + 62 * i
             return (
               <g key={d.n}>
-                <rect x="811" y={y - 15} width="2" height="58" fill={C[d.col]} opacity={on ? 1 : 0} />
+                <rect x="811" y={y - 15} width="2" height="40" fill={C[d.col]} opacity={on ? 1 : 0} />
                 <text x="824" y={y} className="svg-mono" fontSize="13" fill={on || any ? C[d.col] : C.muted}>{d.n}</text>
                 <text x="842" y={y} fontSize="14" fontWeight="600" fill={on || any ? C.ink : C.ink3}>{d.t}</text>
                 <text x="842" y={y + 19} fontSize="13" fill={on || any ? C.ink2 : C.muted}>{d.l1}</text>
-                <text x="842" y={y + 37} fontSize="13" fill={on || any ? C.ink2 : C.muted}>{d.l2}</text>
               </g>
             )
           })}
           <text x="824" y="334" className="svg-kicker">
-            {hold ? 'ALL 8 FOLDS COMPLETE' : `FOLD ${F + 1} OF 8 · TEST DAY d${F + 5}`}
+            {hold ? 'ALL 8 FOLDS, AS PLANNED' : `FOLD ${F + 1} OF 8 · TEST DAY d${F + 5}`}
           </text>
           {!hold ? (
             <>
@@ -289,9 +285,7 @@ export default function WalkForward() {
             </>
           ) : (
             <>
-              <text x="824" y="356" fontSize="13" fill={C.ink2}>Test days d5–d12, each traded once</text>
-              <text x="824" y="376" fontSize="13" fill={C.ink2}>with frozen settings. Later folds</text>
-              <text x="824" y="396" fontSize="13" fill={C.ink2}>train and validate on them.</text>
+              <text x="824" y="358" fontSize="13" fill={C.ink2}>Test days d5–d12</text>
             </>
           )}
     </>
@@ -309,61 +303,48 @@ export default function WalkForward() {
           {body}
         </svg>
         {narrow && (
-          <svg viewBox={`${SPLIT} 0 ${1100 - SPLIT} 452`} className="fig-svg" aria-hidden="true">
+          <svg viewBox={`${SPLIT} 12 ${1100 - SPLIT} 66`} className="fig-svg" aria-hidden="true">
             {body}
           </svg>
         )}
       </div>
-      <div className="fig-panel">
-        <p className="fig-note">
-          <b className="strong">Walk-forward protocol as specified (SPEC §7).</b> Hover a fold to preview it, click to
-          select; arrow keys step folds. Schematic: cells show data roles, not results.
-        </p>
-        <div className="ctl-grid">
-          <span id="wf-fold-label" className="ctl-label">
-            FOLD
-          </span>
-          <div
-            role="group"
-            aria-labelledby="wf-fold-label"
-            className="btn-row"
-            onKeyDown={(e) => {
-              if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-              e.preventDefault()
-              const cur = hold ? NF - 1 : F
-              const nx = (cur + (e.key === 'ArrowRight' ? 1 : -1) + NF) % NF
-              pick(nx)
-              const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('.btn-num')
-              btns[nx]?.focus()
-            }}
-          >
-            {Array.from({ length: NF }, (_, r) => (
-              <button
-                key={r}
-                type="button"
-                className="btn btn-sq btn-num"
-                aria-pressed={r === F}
-                aria-label={`Show fold ${r + 1} of 8`}
-                onClick={() => pick(r)}
-              >
-                {r + 1}
-              </button>
-            ))}
-          </div>
-          <span className="ctl-label" id="wf-anim">
-            ANIMATION
-          </span>
-          <div className="btn-row" role="group" aria-labelledby="wf-anim">
+      <div className="fig-ctl">
+        <div
+          role="group"
+          aria-label="Fold"
+          className="btn-row"
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+            e.preventDefault()
+            const cur = hold ? NF - 1 : F
+            const nx = (cur + (e.key === 'ArrowRight' ? 1 : -1) + NF) % NF
+            pick(nx)
+            const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('.btn-num')
+            btns[nx]?.focus()
+          }}
+        >
+          <span className="ctl-label">Fold</span>
+          {Array.from({ length: NF }, (_, r) => (
             <button
+              key={r}
               type="button"
-              className="btn btn-sq btn-ghost"
-              aria-label={playing ? 'Pause the fold-by-fold animation' : 'Play the fold-by-fold animation'}
-              onClick={() => setPlaying(!playing)}
+              className="btn btn-num"
+              aria-pressed={r === F}
+              aria-label={`Show fold ${r + 1} of 8`}
+              onClick={() => pick(r)}
             >
-              {playing ? 'Pause' : 'Play'}
+              {r + 1}
             </button>
-          </div>
+          ))}
         </div>
+        <button
+          type="button"
+          className="btn"
+          aria-label={playing ? 'Pause the fold-by-fold animation' : 'Play the fold-by-fold animation'}
+          onClick={() => setPlaying(!playing)}
+        >
+          {playing ? 'Pause' : 'Play'}
+        </button>
       </div>
     </div>
   )

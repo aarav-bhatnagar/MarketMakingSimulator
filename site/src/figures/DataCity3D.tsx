@@ -383,9 +383,6 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
     '. ETHUSDT: ' +
     listFor('ETHUSDT') +
     '.'
-  const first = m.dates[0]
-  const last = m.dates[m.dates.length - 1]
-  const fmtMonth = (d: string) => MONL[Number(d.slice(5, 7)) - 1] + ' ' + d.slice(0, 4)
 
   const toggleMotion = () => {
     // Finish the rise-in before pausing so the bars never freeze half-grown.
@@ -395,17 +392,6 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
 
   return (
     <div className="fig-city">
-      <div className="fig-head">
-        <div>
-          <div className="fig-kicker">Dataset · Binance USDT-M perpetuals · 1st of each month</div>
-          <div className="fig-city-total">
-            <span className="mono">{totB}</span> events
-          </div>
-          <div className="fig-city-sub">
-            across {m.k} symbol-days · <span className="mono">{((100 * m.trades) / m.total).toFixed(1)}%</span> are
-            trades · {m.pending ? m.pending + ' still converting' : 'all ' + m.k + ' converted'}
-          </div>
-        </div>
         <div className="fig-legend">
           <span>
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
@@ -424,7 +410,7 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
               <rect x="1" y="1" width="12" height="4" fill={C.bidDeep} />
               <rect x="1" y="5" width="12" height="8" fill={lit(216, 56, 80)} />
             </svg>
-            dark cap = trades (same scale)
+            cap: trades
           </span>
           {m.pending > 0 && (
             <span>
@@ -435,7 +421,6 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
             </span>
           )}
         </div>
-      </div>
       <div className="fig-stage">
         <canvas
           ref={canvasRef}
@@ -454,7 +439,6 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
             <b>
               {pin.sym} · {pinned.date}
             </b>
-            <span>Pinned · values from the converter's stats file</span>
           </div>
           <dl>
             <div>
@@ -490,59 +474,38 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
           </dl>
         </div>
       )}
-      <div className="fig-panel">
-        <div className="ctl-grid">
-          <span className="ctl-label" id="city-day">
-            READ ONE DAY
-          </span>
-          <div className="btn-row" role="group" aria-labelledby="city-day">
-            <button type="button" className="btn btn-sq" onClick={() => stepPin(-1)}>
-              ◀︎ Previous day
-            </button>
-            <button type="button" className="btn btn-sq" onClick={() => stepPin(1)}>
-              Next day ▶︎
-            </button>
-            {pin && (
-              <button type="button" className="btn btn-sq" onClick={() => setPin(null)}>
-                Unpin
-              </button>
-            )}
-          </div>
-          <span className="ctl-label" id="city-sym">
-            HIGHLIGHT
-          </span>
-          <div role="group" aria-labelledby="city-sym" className="btn-row">
-            {(
-              [
-                ['both', 'Both symbols'],
-                ['BTCUSDT', 'BTCUSDT'],
-                ['ETHUSDT', 'ETHUSDT'],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className="btn"
-                aria-pressed={sel === key}
-                onClick={() => setSel(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <p className="fig-note">
-          Real dataset sizes from the converter's stats files. Bar height = book updates + trades for the day; the dark
-          cap is the trade count on the same scale.{' '}
-          {m.pending
-            ? 'Dashed outlines are days still converting; their height carries no data.'
-            : `${fmtMonth(first)} to ${fmtMonth(last)}, the 1st of each month; values read from data/bin/*.stats.json.`}
-        </p>
-        <div className="fig-bar">
-          <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover a bar, click to pin it'} />
-          <button type="button" className="btn btn-ghost" aria-pressed={!moving} onClick={toggleMotion}>
-            {moving ? 'Pause motion' : 'Resume motion'}
+      <div className="fig-ctl">
+        <div className="btn-row" role="group" aria-label="Read one day">
+          <button type="button" className="btn" onClick={() => stepPin(-1)}>
+            Previous day
           </button>
+          <button type="button" className="btn" onClick={() => stepPin(1)}>
+            Next day
+          </button>
+          {pin && (
+            <button type="button" className="btn" onClick={() => setPin(null)}>
+              Close
+            </button>
+          )}
+        </div>
+        <div role="group" aria-label="Highlight a symbol" className="seg-group">
+          {(
+            [
+              ['both', 'Both'],
+              ['BTCUSDT', 'BTC'],
+              ['ETHUSDT', 'ETH'],
+            ] as const
+          ).map(([key, label]) => (
+            <button key={key} type="button" className="btn btn-seg" aria-pressed={sel === key} onClick={() => setSel(key)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="btn-row">
+          <button type="button" className="btn" onClick={toggleMotion}>
+            {moving ? 'Pause' : 'Play'}
+          </button>
+          <ViewControls moved={orbit.moved} onReset={orbit.reset} />
         </div>
       </div>
     </div>

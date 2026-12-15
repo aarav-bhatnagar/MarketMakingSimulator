@@ -438,20 +438,6 @@ export default function ImbalanceSurface3D() {
     ' An inset plots the cross-section at the current spread.'
   return (
     <div className="fig-imb">
-      <div className="fig-head">
-        <div>
-          <div className="fig-kicker">Partial dependence (expected shape) · next-second mid move</div>
-          <div className="fig-imb-title">Hypothesis: imbalance should matter most when the spread is tight</div>
-        </div>
-        <div role="group" aria-label="Surface shown" className="seg-group">
-          <button type="button" className="btn btn-seg" aria-pressed={on} onClick={() => setTarget(0)}>
-            Imbalance only
-          </button>
-          <button type="button" className="btn btn-seg" aria-pressed={!on} onClick={() => setTarget(1)}>
-            With interaction
-          </button>
-        </div>
-      </div>
       <div className="fig-stage">
         <canvas
           ref={canvasRef}
@@ -463,44 +449,47 @@ export default function ImbalanceSurface3D() {
         />
         <CanvasTip tip={tip} width={W} height={H} toPercent={toPercent} />
       </div>
-      <div className="fig-panel">
-        <div className="ctl-grid">
-          <label htmlFor="imb-spread" className="ctl-label">
-            SECTION AT SPREAD
-          </label>
-          <div className="ctl-inline">
-            <input
-              id="imb-spread"
-              className="range"
-              type="range"
-              min={1}
-              max={8}
-              step={0.5}
-              value={pinS ?? 1}
-              aria-valuetext={pinS === null ? 'sweeping automatically' : pinS + ' ticks'}
-              onChange={(e) => setPinS(Number(e.target.value))}
-            />
-            <output htmlFor="imb-spread" className="mono gb-val">
-              {pinS === null ? 'sweep' : pinS.toFixed(1) + ' ticks'}
-            </output>
-            <button type="button" className="btn btn-sq btn-sm" aria-pressed={pinS === null} onClick={() => setPinS(null)}>
-              Auto sweep
-            </button>
-          </div>
-        </div>
-        <div className="fig-bar">
-          <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover to read the prediction'} />
-          <button type="button" className="btn btn-ghost" aria-pressed={still} onClick={() => setStill(!still)}>
-            {still ? 'Resume motion' : 'Pause motion'}
+      <div className="fig-ctl">
+        <div role="group" aria-label="Surface shown" className="seg-group">
+          <button type="button" className="btn btn-seg" aria-pressed={!on} onClick={() => setTarget(1)}>
+            With interaction
+          </button>
+          <button type="button" className="btn btn-seg" aria-pressed={on} onClick={() => setTarget(0)}>
+            Imbalance only
           </button>
         </div>
-      </div>
-      <div className="fig-foot">
-        <div>
-          Illustrative partial-dependence surface showing the shape we expect; the real one is computed from the trained
-          LightGBM model at milestone M7 and may not look like this.
+        <div className="ctl-inline">
+          <label htmlFor="imb-spread" className="ctl-label">
+            Section at spread
+          </label>
+          <input
+            id="imb-spread"
+            className="range"
+            type="range"
+            min={1}
+            max={8}
+            step={0.5}
+            value={pinS ?? 1}
+            aria-valuetext={pinS === null ? 'sweeping automatically' : pinS + ' ticks'}
+            onChange={(e) => setPinS(Number(e.target.value))}
+          />
+          <output htmlFor="imb-spread" className="mono gb-val">
+            {pinS === null ? 'sweep' : pinS.toFixed(1) + ' ticks'}
+          </output>
         </div>
-        <div className="mono small">Illustrative · not model output</div>
+        <div className="btn-row">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setStill(!still)
+              if (still) setPinS(null)
+            }}
+          >
+            {still ? 'Play' : 'Pause'}
+          </button>
+          <ViewControls moved={orbit.moved} onReset={orbit.reset} />
+        </div>
       </div>
     </div>
   )

@@ -55,28 +55,9 @@ function targets(st: Params) {
 type Targets = ReturnType<typeof targets>
 const toDisp = (tg: Targets): Disp => ({ r: tg.rT, rp: tg.rpT, bid: tg.bidT, ask: tg.askT })
 
-/** One sentence on what the last control change did to r, r′ and the quotes. */
-function describeChange(a: Targets, b: Targets, what: string): string {
-  const px = (T: number) => (b.P0 + T * b.TICK).toFixed(1)
-  const mv: string[] = []
-  const dr = b.r - a.r
-  if (Math.abs(dr) >= 0.0005) mv.push(`r moved ${dr > 0 ? 'up' : 'down'} ${(Math.abs(dr) / b.TICK).toFixed(1)} ticks`)
-  const drp = b.rpRaw - b.r - (a.rpRaw - a.r)
-  if (Math.abs(drp) >= 0.0005) mv.push(`the forecast shift αŝs changed by ${drp > 0 ? '+' : '−'}${(Math.abs(drp) / b.TICK).toFixed(1)} ticks`)
-  if (a.bidT !== b.bidT) mv.push(`bid ${px(a.bidT)} → ${px(b.bidT)}`)
-  if (a.askT !== b.askT) mv.push(`ask ${px(a.askT)} → ${px(b.askT)}`)
-  const sa = a.askT - a.bidT
-  const sb = b.askT - b.bidT
-  if (sa !== sb) mv.push(`quoted spread ${sa} → ${sb} ticks`)
-  if (!mv.length) return what + ': nothing visible moved.'
-  if (a.bidT === b.bidT && a.askT === b.askT)
-    mv.push('but the quotes stayed on the same ticks, because the move was smaller than the rounding to the tick grid')
-  return what + ': ' + mv.join(', ') + '.'
-}
-
-const INIT: Params = { qPos: 10, gPos: 30, sPos: 30, aPos: 0 }
+const INIT: Params = { qPos: 10, gPos: 30, sPos: 50, aPos: 16 }
 const PRESETS: { label: string; v: Params }[] = [
-  { label: 'Reset', v: { qPos: 10, gPos: 30, sPos: 30, aPos: 0 } },
+  { label: 'No forecast', v: { qPos: 10, gPos: 30, sPos: 30, aPos: 0 } },
   { label: 'Long inventory', v: { qPos: 18, gPos: 50, sPos: 30, aPos: 0 } },
   { label: 'Up forecast', v: { qPos: 10, gPos: 30, sPos: 50, aPos: 16 } },
   { label: 'Tug of war', v: { qPos: 16, gPos: 50, sPos: 55, aPos: 16 } },
@@ -95,13 +76,6 @@ export default function QuoteExplorer() {
   const reduced = useReducedMotion()
   const [st, setSt] = useState<Params>(INIT)
   const tg = useMemo(() => targets(st), [st])
-  const [change, setChange] = useState('Move a slider or pick a preset; this line says what changed.')
-  const update = (next: Params, what: (a: Targets, b: Targets) => string) => {
-    const a = targets(st)
-    const b = targets(next)
-    setChange(describeChange(a, b, what(a, b)))
-    setSt(next)
-  }
   const [anim, setAnim] = useState<{ t: number; d: Disp }>(() => ({ t: 0, d: toDisp(targets(INIT)) }))
   const tgRef = useRef(tg)
   useEffect(() => {
@@ -305,7 +279,7 @@ export default function QuoteExplorer() {
           <rect x="16" y="539" width="12" height="9" fill={C.bid} />
           <rect x="30" y="539" width="12" height="9" fill={C.ask} />
           <text x="50" y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
-            {narrow ? 'our orders' : 'our orders, joining the back of each FIFO queue'}
+            {narrow ? 'our orders' : 'our orders, at the back of each queue'}
           </text>
           <line x1={narrow ? 168 : 330} y1="543.5" x2={narrow ? 192 : 354} y2="543.5" stroke={C.muted} strokeDasharray="6 4" />
           <text x={narrow ? 198 : 360} y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
@@ -322,40 +296,16 @@ export default function QuoteExplorer() {
         <p aria-live="polite" className="qx-sentence">
           {parts.join(' ')}
         </p>
-        <p className="change-line" aria-live="polite">
-          <span className="k">WHAT JUST CHANGED</span>
-          {change}
-        </p>
-        <dl className="readouts qx-group">
-          <div>
-            <dt>mid s</dt>
-            <dd>{fx(tg.S, 2)}</dd>
-          </div>
-          <div>
-            <dt>r</dt>
-            <dd>{fx(tg.r, 3)}</dd>
-          </div>
-          <div>
-            <dt>r′</dt>
-            <dd>{rpShown}</dd>
-          </div>
-          <div>
-            <dt>bid</dt>
-            <dd className="c-bid">{px(tg.bidT)}</dd>
-          </div>
-          <div>
-            <dt>ask</dt>
-            <dd className="c-ask">{px(tg.askT)}</dd>
-          </div>
-          <div>
-            <dt>spread</dt>
-            <dd>{tg.askT - tg.bidT} ticks</dd>
-          </div>
-          <div>
-            <dt>centre vs mid</dt>
-            <dd>{sg((tg.bidT + tg.askT) / 2 - tg.sT, 1)} ticks</dd>
-          </div>
-        </dl>
+        <div className="btn-row" role="group" aria-label="Presets">
+          {PRESETS.map((p) => {
+            const on = p.v.qPos === st.qPos && p.v.gPos === st.gPos && p.v.sPos === st.sPos && p.v.aPos === st.aPos
+            return (
+              <button key={p.label} type="button" className="btn" aria-pressed={on} onClick={() => setSt(p.v)}>
+                {p.label}
+              </button>
+            )
+          })}
+        </div>
         <div className="qx-group">
           {sliders.map((sl) => (
             <div key={sl.id} className="qx-slider">
@@ -371,14 +321,7 @@ export default function QuoteExplorer() {
                 step={1}
                 value={st[sl.key]}
                 aria-valuetext={sl.text}
-                onChange={(e) => {
-                  const next = { ...st, [sl.key]: Number(e.target.value) }
-                  update(next, (_a, b) => {
-                    const nt = sliders.find((x) => x.key === sl.key)!
-                    const after = { q: sg(b.q, 0) + ' lots', γ: fx(b.g, 2), ŝ: sg(b.sh, 1) + ' bp', α: fx(b.a, 2) }[nt.sym]
-                    return `${nt.name} ${nt.sym}: ${nt.text} → ${after}`
-                  })
-                }}
+                onChange={(e) => setSt({ ...st, [sl.key]: Number(e.target.value) })}
               />
               <output htmlFor={sl.id} className="mono qx-val">
                 {sl.text}
@@ -386,34 +329,18 @@ export default function QuoteExplorer() {
             </div>
           ))}
         </div>
-        <div className="qx-group">
-          <span className="ctl-label" id="qx-presets">
-            PRESETS
-          </span>
-          <div className="btn-row" role="group" aria-labelledby="qx-presets">
-            {PRESETS.map((p) => {
-              const on = p.v.qPos === st.qPos && p.v.gPos === st.gPos && p.v.sPos === st.sPos && p.v.aPos === st.aPos
-              return (
-                <button key={p.label} type="button" className="btn btn-sq" aria-pressed={on} onClick={() => update(p.v, () => 'Preset “' + p.label + '”')}>
-                  {p.label}
-                </button>
-              )
-            })}
+        <details className="pract">
+          <summary>Show the arithmetic</summary>
+          <div className="qx-formulas">
+            {formulas.map((f) => (
+              <div key={f.lhs} className="qx-formula">
+                <span className="lhs">{f.lhs}</span>
+                <span className="rhs">{f.rhs}</span>
+              </div>
+            ))}
           </div>
-        </div>
-        <div className="qx-formulas qx-group">
-          {formulas.map((f) => (
-            <div key={f.lhs} className="qx-formula">
-              <span className="lhs">{f.lhs}</span>
-              <span className="rhs">{f.rhs}</span>
-            </div>
-          ))}
-        </div>
-        <div className="qx-params">
-          <span className="mono">σ = 0.10 per √second, τ = 10 s (σ²τ = 0.10), k = 2.5, tick 0.1, s = 2500.05</span>.
-          Formulas as implemented; parameter values and the contract are illustrative. Depth bars are illustrative, not
-          replayed data.
-        </div>
+          <p className="qx-params">σ²τ = 0.10, k = 2.5, tick 0.1, s = 2500.05; contract and depth are illustrative.</p>
+        </details>
       </div>
     </div>
   )

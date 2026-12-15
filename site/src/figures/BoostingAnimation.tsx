@@ -577,76 +577,42 @@ export default function BoostingAnimation() {
         />
         <CanvasTip tip={tip} width={W} height={H} toPercent={toPercent} />
       </div>
-      <div className="fig-panel">
-        <div className="ctl-grid">
-          <span className="ctl-label" id="gb-play">
-            PLAYBACK
-          </span>
-          <div className="btn-row" role="group" aria-labelledby="gb-play">
-            <button
-              type="button"
-              className="btn btn-solid-outline"
-              onClick={() => setS((p) => ({ ...p, playing: !p.playing, hold: p.m >= R ? 40 : p.hold }))}
-            >
-              {s.playing ? (
-                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                  <rect x="2" y="1.5" width="2.6" height="9" fill="currentColor" />
-                  <rect x="7.4" y="1.5" width="2.6" height="9" fill="currentColor" />
-                </svg>
-              ) : (
-                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                  <polygon points="2.5,1.5 10.5,6 2.5,10.5" fill="currentColor" />
-                </svg>
-              )}
-              <span>{s.playing ? 'Pause' : 'Play'}</span>
-            </button>
-            <button type="button" className="btn btn-sq btn-num" aria-label="Previous tree" onClick={() => go(m - 1)}>
-              ◀︎
-            </button>
-            <button type="button" className="btn btn-sq btn-num" aria-label="Next tree" onClick={() => go(m + 1)}>
-              ▶︎
-            </button>
-            <button type="button" className="btn btn-sq" aria-pressed={m === D.bestR} onClick={() => go(D.bestR)}>
-              Best held-out ({D.bestR})
-            </button>
-          </div>
-          <label htmlFor="gb-trees" className="ctl-label">
-            TREES
-          </label>
-          <div className="ctl-inline">
-            <input
-              id="gb-trees"
-              className="range"
-              type="range"
-              min={1}
-              max={R}
-              step={1}
-              value={m}
-              aria-valuetext={m + ' trees'}
-              onChange={(ev) => {
-                const v = Math.max(1, Math.min(R, Number(ev.target.value) || 1))
-                setS({ m: v, k: ticksFor(v), hold: 0, playing: false })
-              }}
-            />
-            <output htmlFor="gb-trees" className="mono gb-val">
-              {m} / 60
-            </output>
-          </div>
+      <div className="fig-ctl">
+        <div className="btn-row" role="group" aria-label="Playback">
+          <button type="button" className="btn" onClick={() => setS((p) => ({ ...p, playing: !p.playing, hold: p.m >= R ? 40 : p.hold }))}>
+            {s.playing ? 'Pause' : 'Play'}
+          </button>
+          <button type="button" className="btn" aria-pressed={m === D.bestR} onClick={() => go(D.bestR)}>
+            Best held-out ({D.bestR})
+          </button>
         </div>
-        <p className="change-line" aria-live="polite">
-          <span className="k">TREE {m}</span>
-          {m < D.bestR
-            ? 'Both errors are still falling; the ensemble is learning the S-shape.'
-            : m === D.bestR
-              ? 'Held-out error is at its lowest. Early stopping would keep exactly this many trees.'
-              : 'Training error keeps falling but held-out error has stopped improving: the newest trees fit noise.'}
-        </p>
-        <p className="fig-note">
-          Click or drag on the loss chart (C) to scrub. Each tree fits what the previous trees got wrong. Illustrative
-          data: 120 synthetic points, depth-2 trees, learning rate 0.15; held-out curve uses 120 fresh points from the
-          same process.
-        </p>
+        <div className="ctl-inline">
+          <label htmlFor="gb-trees" className="ctl-label">
+            Trees
+          </label>
+          <input
+            id="gb-trees"
+            className="range"
+            type="range"
+            min={1}
+            max={R}
+            step={1}
+            value={m}
+            aria-valuetext={m + ' trees'}
+            onChange={(ev) => go(Number(ev.target.value) || 1)}
+          />
+          <output htmlFor="gb-trees" className="mono gb-val">
+            {m} / 60
+          </output>
+        </div>
       </div>
+      <p className="change-line" aria-live="polite">
+        {m < D.bestR
+          ? 'Both errors are still falling.'
+          : m === D.bestR
+            ? 'Held-out error is at its lowest: early stopping keeps this many trees.'
+            : 'Training error still falls, held-out error does not: the newest trees fit noise.'}
+      </p>
     </div>
   )
 }

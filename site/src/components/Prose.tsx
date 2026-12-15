@@ -1,19 +1,5 @@
 import type { ReactNode } from 'react'
 
-/** Margin note. `tone="risk"` is the vermilion "What could go wrong" variant. */
-export function SideNote({ title, tone = 'note', children }: { title: string; tone?: 'note' | 'risk'; children: ReactNode }) {
-  return (
-    <div className={`sidenote sidenote-${tone}`}>
-      <b>{title}</b> {children}
-    </div>
-  )
-}
-
-/** The aside column that holds margin notes; it wraps under the text on narrow screens. */
-export function Margin({ children }: { children: ReactNode }) {
-  return <aside className="margin">{children}</aside>
-}
-
 /** Centered display equation block (monospace lines between rules). */
 export function Equation({ lines, label }: { lines: ReactNode[]; label: string }) {
   return (
@@ -25,67 +11,64 @@ export function Equation({ lines, label }: { lines: ReactNode[]; label: string }
   )
 }
 
-/** Numbered table with the paper's rules ("TABLE n" kicker + title). */
+/** Titled table with the paper's rules. Rows: first cell is the row header. */
 export function Table({
-  n,
   title,
   columns,
-  children,
+  rows,
+  mono = false,
+  dense = false,
 }: {
-  n: number
   title: string
-  columns: { label: string; width: string }[]
-  children: ReactNode
+  columns: string[]
+  rows: ReactNode[][]
+  /** Set every cell after the first in monospace, right-aligned (numbers). */
+  mono?: boolean
+  dense?: boolean
 }) {
-  const id = `table-${n}-title`
+  const id = 't-' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-')
   return (
     <div className="table-block">
-      <div className="kicker-mono">TABLE {n}</div>
       <h3 id={id}>{title}</h3>
       <div className="table-scroll" tabIndex={0} role="region" aria-labelledby={id}>
-        <table className="kt" aria-labelledby={id}>
+        <table className={`kt${mono ? ' kt-num' : ''}${dense ? ' kt-dense' : ''}`} aria-labelledby={id}>
           <thead>
             <tr>
               {columns.map((c) => (
-                <th key={c.label} scope="col" style={{ width: c.width }}>
-                  {c.label}
+                <th key={c} scope="col">
+                  {c}
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody>{children}</tbody>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                {r.map((c, k) =>
+                  k ? (
+                    <td key={k}>{c}</td>
+                  ) : (
+                    <th key={k} scope="row">
+                      {c}
+                    </th>
+                  ),
+                )}
+              </tr>
+            ))}
+          </tbody>
         </table>
       </div>
     </div>
   )
 }
 
-export function NotebookEntry({ date, title, children }: { date: string; title: string; children: ReactNode }) {
-  return (
-    <li className="nb-entry">
-      <time className="nb-date" dateTime={date}>
-        {date}
-      </time>
-      <div className="nb-body">
-        <div className="nb-title">{title}</div>
-        <div className="nb-text">{children}</div>
-      </div>
-    </li>
-  )
-}
-
 /** A visible placeholder for a number that does not exist yet. */
-export function Pending({ children, until }: { children: ReactNode; until: string }) {
+export function Pending({ children }: { children: ReactNode }) {
   return (
-    <span className="pending-val" title={`Pending ${until}: filled only from a logged run`}>
+    <span className="pending-val" title="Pending: filled only from a logged run">
       {children}
     </span>
   )
-}
-
-/** Lede at the top of a section: no jargon, 2-3 sentences, set as body prose. */
-export function LeadIn({ children }: { children: ReactNode }) {
-  return <p className="lede">{children}</p>
 }
 
 /** Collapsible box with the rigorous detail, closed by default. */
@@ -93,9 +76,23 @@ export function ForPractitioners({ title, children }: { title: string; children:
   return (
     <details className="pract">
       <summary>
-        <span className="pract-k">For practitioners</span> <span className="pract-t">{title}</span>
+        <span className="pract-k">For practitioners</span> {title}
       </summary>
       <div className="pract-body">{children}</div>
     </details>
+  )
+}
+
+/** Large numerals over short labels, on the paper's rule. */
+export function Stats({ items }: { items: { v: ReactNode; k: ReactNode }[] }) {
+  return (
+    <dl className="stats">
+      {items.map((s, i) => (
+        <div key={i}>
+          <dt>{s.k}</dt>
+          <dd>{s.v}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
