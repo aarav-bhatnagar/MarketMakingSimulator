@@ -14,7 +14,7 @@ This project replays real Binance BTC and ETH order-book data in an event-driven
 | Real market data replayed | **2.66B events** (2.58B L2 updates + 87M trades), 24 BTC/ETH days, Dec 2024 → Nov 2025 | [data summary](results/summary/data_summary.md) |
 | L2 book correctness | **0 mismatches** against exchange snapshots on all 24 days | `validate` (M2), [PROJECT §6.1](docs/PROJECT.md#61-l2-order-book-m2) |
 | L2 book rebuild throughput (10M+ BTC/ETH updates) | *pending M9* | run ID |
-| Matching engine: orders/s; p50/p99 add-order latency (v0 → optimised) | *pending M3* | run ID |
+| Matching engine: ops/s (v0 → optimised), real BTC L3 flow | 3.3M → 23.4M ops/s (preliminary, busy machine; re-measured in M9) | `results/m3/` |
 | Out-of-sample net Sharpe, AS → AS + LightGBM (95% CI) | *pending M8* | run ID |
 
 Numbers are filled only from logged, reproducible runs. See [docs/PROJECT.md §11](docs/PROJECT.md#11-results).

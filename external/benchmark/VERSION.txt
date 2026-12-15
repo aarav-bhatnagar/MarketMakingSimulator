@@ -1,0 +1,2 @@
+Google Benchmark v1.9.5 (https://github.com/google/benchmark/archive/refs/tags/v1.9.5.tar.gz)
+Vendored: include/, src/, LICENSE, AUTHORS, README.md. Unmodified. Built by build.bat target "gbench".

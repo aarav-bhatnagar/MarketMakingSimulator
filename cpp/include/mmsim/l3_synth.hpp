@@ -1,0 +1,579 @@
+#pragma once
+// L2 -> L3 phantom-flow synthesis (SPEC §5, "Queue position by L3 reconstruction").
+//
+// Drives a matching engine (any MatchingEngineApi) from replayed .evt events:
+//
+// * Book update (side, p, X), with phantom volume V = level qty - own qty at p:
+//     X > V : add one phantom order of X - V at the back of the FIFO (behind ours);
+//     X < V : remove V - X from phantom orders by the cancel-position model:
+//               Uniform  volume-weighted random (seeded): repeatedly pick a phantom lot
+//                        uniformly, cancel min(that order's qty, still-to-cancel) from
+//                        its order. Exactly pro-rata in expectation while the amount
+//                        left to cancel is <= the picked order; ~pro-rata otherwise.
+//               Front    oldest phantom orders first: cancels come from the front of
+//                        the queue (OPTIMISTIC for us; labels per audit A1-S1)
+//               Back     newest phantom orders first: cancels come from behind us
+//                        (PESSIMISTIC for us)
+//             Uniform draws are counter-based (A1-S10): every draw is
+//             keyed_hash(seed, day, side, px, event_index, k) mapped to [0, n) by a
+//             128-bit multiply-high (no std:: distributions), so two strategy arms that
+//             replay the same events see identical draws regardless of their own orders.
+//             Partial removals are priority-keeping modifies, full ones are cancels.
+//             Our own orders (owner != 0) are never touched.
+//   Placement (A1-B3): apply_book(e, placement) can put `ahead_qty` of an increase
+//   directly AHEAD of one of our orders (engine add_before) and the rest at the back.
+//   The time-weighted split itself is computed by the M4 exec sim.
+// * Before a phantom add that would cross the opposite side (stale levels during a
+//   price move inside one batch, or stream-ordering artefacts), opposite phantom levels
+//   at crossing prices are purged (counted: uncross_levels / uncross_qty). Phantom
+//   liquidity never trades against phantom liquidity.
+// * Snapshot block (Tardis rule, as OrderBook: a snapshot row after a non-snapshot book
+//   row starts a block): rows are applied with the same X-vs-V rule (so the queue
+//   position of our orders is preserved as far as possible); when the block ends (next
+//   non-snapshot book row, or finish()), every level that still holds phantom volume but
+//   was not in the snapshot is cleared.
+// * Trade print (p, qty, aggressor a): replayed as an IOC order of the printed qty,
+//   limit p, side a, against side not-a. It consumes FIFO through phantom and own orders
+//   (and through any better-priced levels first: trade_through_qty).
+// * Reconciliation: fills reduce V immediately; the next L2 update at that level sets
+//   V := X with the same rule, so a trade that the L2 stream later reports as a size
+//   decrease is not double counted (X == V -> no op: recon_exact).
+//
+// Diagnostics (cheap, always on): per-level last L2 size X and synth-side V, phantom-vs-
+// L2 drift sum |V - X| maintained incrementally and sampled at every batch end, split
+// into "explained" (the level has fills or uncross purges since its last L2 update) and
+// "unexplained" (must be 0); the stream-ordering heuristic (a size decrease at the maker
+// level whose exchange timestamp is >= the trade's reached us before the trade); and the
+// classification of the first L2 update after a trade.
+//
+// Optionally records every engine op it issues (MeOp) so the identical L3 flow can be
+// replayed against other engines (mebench, differential checks on real data).
+// Phantom order IDs start at phantom_id_base; IOC taker IDs at taker_id_base.
+// Event order: on_event processes events as given. for_each_trades_first() lets a caller
+// process every equal-local_ts group's trades before its book rows (SPEC §5 A1-B2).
+
+#include <cstdint>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "mmsim/id_map.hpp"
+#include "mmsim/matching_engine.hpp"
+#include "mmsim/types.hpp"
+
+namespace mmsim {
+
+enum class CancelModel : std::uint8_t { Uniform = 0, Back, Front };
+[[nodiscard]] const char* to_string(CancelModel m) noexcept;
+bool parse_cancel_model(std::string_view s, CancelModel& out) noexcept;
+
+// splitmix64 finaliser.
+[[nodiscard]] constexpr std::uint64_t mix64(std::uint64_t z) noexcept {
+    z += 0x9E3779B97F4A7C15ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+// Counter-based draw keyed on a market event (A1-S10).
+[[nodiscard]] constexpr std::uint64_t keyed_hash(std::uint64_t seed, std::uint32_t day, Side side, Px px,
+                                                 std::uint64_t event_index, std::uint32_t k) noexcept {
+    std::uint64_t h = mix64(seed ^ mix64(day));
+    h = mix64(h ^ ((static_cast<std::uint64_t>(side) << 32) | static_cast<std::uint32_t>(px)));
+    h = mix64(h ^ event_index);
+    return mix64(h ^ k);
+}
+// Uniform integer in [0, n) from a 64-bit hash: floor(h * n / 2^64) (portable mulhi).
+[[nodiscard]] constexpr std::uint64_t uniform_below(std::uint64_t h, std::uint64_t n) noexcept {
+    const std::uint64_t hl = h & 0xFFFFFFFFu, hh = h >> 32, nl = n & 0xFFFFFFFFu, nh = n >> 32;
+    const std::uint64_t ll = hl * nl, lh = hl * nh, hl2 = hh * nl, hh2 = hh * nh;
+    const std::uint64_t mid = (ll >> 32) + (lh & 0xFFFFFFFFu) + (hl2 & 0xFFFFFFFFu);
+    return hh2 + (lh >> 32) + (hl2 >> 32) + (mid >> 32);
+}
+
+// Where part of an L2 increase goes (A1-B3). ahead_qty (clamped to the increase) is
+// inserted directly ahead of our resting order ahead_of; the rest goes to the back.
+struct Placement {
+    OrderId ahead_of = 0;
+    Qty ahead_qty = 0;
+};
+
+// Calls fn(e) for every event, but within each run of equal local_ts the trade rows
+// first (in file order), then the other rows (in file order) (SPEC §5 A1-B2). A run cut
+// by the end of the span is treated as complete: feed whole groups.
+template <class Fn>
+void for_each_trades_first(std::span<const Event> ev, Fn&& fn) {
+    std::size_t i = 0;
+    const std::size_t n = ev.size();
+    while (i < n) {
+        std::size_t j = i + 1;
+        bool has_trade = ev[i].is_trade();
+        while (j < n && ev[j].local_ts_us == ev[i].local_ts_us) has_trade |= ev[j++].is_trade();
+        if (!has_trade || ev[i].is_trade()) {
+            bool sorted = true;  // already trades-first?
+            for (std::size_t k = i + 1; k < j && sorted; ++k) sorted = !(ev[k].is_trade() && !ev[k - 1].is_trade());
+            if (sorted) {
+                for (std::size_t k = i; k < j; ++k) fn(ev[k]);
+                i = j;
+                continue;
+            }
+        }
+        for (std::size_t k = i; k < j; ++k)
+            if (ev[k].is_trade()) fn(ev[k]);
+        for (std::size_t k = i; k < j; ++k)
+            if (!ev[k].is_trade()) fn(ev[k]);
+        i = j;
+    }
+}
+
+struct L3SynthConfig {
+    CancelModel cancel_model = CancelModel::Uniform;
+    std::uint64_t seed = 1;
+    std::uint32_t day = 0;  // YYYYMMDD, part of the cancel-draw key
+    OrderId phantom_id_base = OrderId{1} << 62;
+    OrderId taker_id_base = (OrderId{1} << 62) | (OrderId{1} << 61);
+    std::size_t level_reserve = std::size_t{1} << 16;  // initial per-level state capacity
+};
+
+struct L3SynthStats {
+    // input
+    std::uint64_t book_events = 0, trade_events = 0, invalid_events = 0;
+    std::uint64_t snapshot_blocks = 0, snapshot_rows = 0, batch_ends = 0;
+    // phantom flow issued
+    std::uint64_t phantom_adds = 0, phantom_adds_ahead = 0, cancels_full = 0, cancels_partial = 0, uniform_picks = 0;
+    Qty add_qty = 0, cancel_qty = 0;
+    // trade replay
+    std::uint64_t trades_unfilled = 0;
+    Qty trade_qty = 0, trade_filled_qty = 0, trade_unfilled_qty = 0, trade_through_qty = 0, trade_own_qty = 0;
+    // uncross purges and snapshot rebuild
+    std::uint64_t uncross_levels = 0, snapshot_levels_cleared = 0;
+    Qty uncross_qty = 0, snapshot_qty_cleared = 0;
+    // first L2 update at a level after fills there
+    std::uint64_t recon_exact = 0, recon_readd = 0, recon_extra_cancel = 0;
+    Qty recon_readd_qty = 0, recon_extra_cancel_qty = 0;
+    // stream ordering: decrease at the maker level arrived before the trade (heuristic)
+    std::uint64_t trades_at_known_level = 0, dec_before_trade = 0;
+    Qty dec_before_trade_qty = 0;
+    // drift sampled at batch ends
+    std::uint64_t batch_ends_drift = 0, batch_ends_unexplained = 0;
+    Qty max_drift_qty = 0, max_unexplained_qty = 0;
+    std::uint64_t max_drift_levels = 0;
+    double sum_drift_qty = 0;
+    // consistency
+    std::uint64_t engine_errors = 0, v_mismatch = 0;
+    std::size_t max_live_orders = 0;
+};
+
+template <MatchingEngineApi Engine>
+class L3Synth {
+public:
+    explicit L3Synth(Engine& eng, const L3SynthConfig& cfg = {})
+        : eng_(eng), cfg_(cfg), next_id_(cfg.phantom_id_base), next_taker_(cfg.taker_id_base),
+          index_(cfg.level_reserve) {
+        levels_.reserve(cfg.level_reserve);
+        scratch_.reserve(1024);
+    }
+
+    void set_recorder(std::vector<MeOp>* rec) noexcept { rec_ = rec; }
+
+    // Clears the engine and all synth state (new day). Stats are reset too.
+    void reset() {
+        eng_.clear();
+        levels_.clear();
+        index_.clear();
+        stats_ = L3SynthStats{};
+        in_snapshot_ = false;
+        gen_ = 0;
+        drift_qty_ = unexpl_qty_ = 0;
+        drift_levels_ = unexpl_levels_ = 0;
+        event_index_ = 0;
+    }
+    // Day key of the cancel draws (call before replaying a day).
+    void set_day(std::uint32_t day) noexcept { cfg_.day = day; }
+
+    template <class F = NoFill>
+    void on_event(const Event& e, F&& on_fill = F{}) {
+        apply_event(e, Placement{}, on_fill);
+    }
+    // Book row with a placement for the increase (A1-B3); other events ignore it.
+    template <class F = NoFill>
+    void apply_book(const Event& e, const Placement& pl, F&& on_fill = F{}) {
+        apply_event(e, pl, on_fill);
+    }
+
+    // Number of events processed since reset (the event_index of the next event).
+    [[nodiscard]] std::uint64_t event_index() const noexcept { return event_index_; }
+    // Exchange timestamp of the last depth update at (s, px), 0 if none (A1-B2).
+    [[nodiscard]] Ts last_depth_exch_ts(Side s, Px px) const {
+        const std::uint32_t i = index_.find(key(s, px));
+        return i == IdMap::kEmpty ? 0 : levels_[i].last_book_exch;
+    }
+
+private:
+    template <class F>
+    void apply_event(const Event& e, const Placement& pl, F& on_fill) {
+        ++event_index_;
+        auto fw = [&](const Fill& f) {
+            on_fill(f);
+            if (f.maker_owner == kOwnerExchange) {
+                LevelState& L = state(f.maker_side, f.px);
+                L.v -= f.qty;
+                L.pending_trade += f.qty;
+                refresh(L);
+            }
+        };
+        if (e.is_book()) {
+            ++stats_.book_events;
+            if (e.flags & kSnapshot) {
+                if (!in_snapshot_) {
+                    in_snapshot_ = true;
+                    ++gen_;
+                    ++stats_.snapshot_blocks;
+                }
+                ++stats_.snapshot_rows;
+            } else if (in_snapshot_) {
+                end_snapshot(fw);
+            }
+            if (e.side > 1 || e.qty_lots < 0 || !valid_px(e.price_ticks)) {
+                ++stats_.invalid_events;
+            } else {
+                set_level(static_cast<Side>(e.side), e.price_ticks, e.qty_lots, e.exch_ts_us, fw, pl);
+            }
+        } else if (e.is_trade()) {
+            ++stats_.trade_events;
+            if (e.side > 1 || e.qty_lots <= 0 || !valid_px(e.price_ticks))
+                ++stats_.invalid_events;
+            else
+                replay_trade(e, fw);
+        } else {
+            ++stats_.invalid_events;
+        }
+        if (e.flags & kBatchLast) sample();
+    }
+
+public:
+    // Closes a pending snapshot block (end of stream).
+    template <class F = NoFill>
+    void finish(F&& on_fill = F{}) {
+        auto fw = [&](const Fill& f) { on_fill(f); };
+        if (in_snapshot_) end_snapshot(fw);
+    }
+
+    [[nodiscard]] const L3SynthStats& stats() const noexcept { return stats_; }
+    [[nodiscard]] Qty drift_qty() const noexcept { return drift_qty_; }
+    [[nodiscard]] std::uint64_t drift_levels() const noexcept { return drift_levels_; }
+    [[nodiscard]] Qty unexplained_drift_qty() const noexcept { return unexpl_qty_; }
+    [[nodiscard]] std::uint64_t unexplained_drift_levels() const noexcept { return unexpl_levels_; }
+    [[nodiscard]] Qty phantom_qty(Side s, Px px) const { return eng_.level_qty(s, px) - eng_.level_own_qty(s, px); }
+    // Last L2 size seen at (s, px) (0 if never seen).
+    [[nodiscard]] Qty l2_qty(Side s, Px px) const {
+        const std::uint32_t i = index_.find(key(s, px));
+        return i == IdMap::kEmpty ? 0 : levels_[i].x;
+    }
+    [[nodiscard]] std::size_t tracked_levels() const noexcept { return levels_.size(); }
+    [[nodiscard]] bool in_snapshot() const noexcept { return in_snapshot_; }
+
+private:
+    struct LevelState {
+        Qty x = 0;              // last L2 size
+        Qty v = 0;              // phantom volume (synth view; checked against the engine)
+        Qty pending_trade = 0;  // phantom qty filled since the last L2 update
+        Qty pending_purge = 0;  // phantom qty purged (uncross) since the last L2 update
+        Qty last_dec = 0;       // size decrease of the last L2 update (0 if not a decrease)
+        Qty drift = 0;          // |v - x| as counted in the aggregates
+        Ts last_book_exch = 0;
+        Px px = 0;
+        std::uint32_t snap_gen = 0;
+        Side side = Side::Bid;
+        bool unexplained = false;
+    };
+
+    static std::uint64_t key(Side s, Px px) noexcept {
+        return (static_cast<std::uint64_t>(s) << 32) | static_cast<std::uint32_t>(px);
+    }
+    LevelState& state(Side s, Px px) {
+        const std::uint64_t k = key(s, px);
+        std::uint32_t i = index_.find(k);
+        if (i == IdMap::kEmpty) {
+            i = static_cast<std::uint32_t>(levels_.size());
+            if (index_.insert(k, i) == IdMap::Insert::Full) {
+                index_.grow();
+                index_.insert(k, i);
+            }
+            LevelState L;
+            L.px = px;
+            L.side = s;
+            levels_.push_back(L);
+        }
+        return levels_[i];
+    }
+
+    void refresh(LevelState& L) noexcept {
+        if (L.drift) {
+            drift_qty_ -= L.drift;
+            --drift_levels_;
+            if (L.unexplained) {
+                unexpl_qty_ -= L.drift;
+                --unexpl_levels_;
+            }
+        }
+        const Qty d = L.v > L.x ? L.v - L.x : L.x - L.v;
+        L.drift = d;
+        L.unexplained = d != 0 && L.pending_trade == 0 && L.pending_purge == 0;
+        if (d) {
+            drift_qty_ += d;
+            ++drift_levels_;
+            if (L.unexplained) {
+                unexpl_qty_ += d;
+                ++unexpl_levels_;
+            }
+        }
+    }
+
+    void sample() noexcept {
+        ++stats_.batch_ends;
+        if (drift_qty_) {
+            ++stats_.batch_ends_drift;
+            stats_.sum_drift_qty += static_cast<double>(drift_qty_);
+            if (drift_qty_ > stats_.max_drift_qty) stats_.max_drift_qty = drift_qty_;
+            if (drift_levels_ > stats_.max_drift_levels) stats_.max_drift_levels = drift_levels_;
+        }
+        if (unexpl_qty_) {
+            ++stats_.batch_ends_unexplained;
+            if (unexpl_qty_ > stats_.max_unexplained_qty) stats_.max_unexplained_qty = unexpl_qty_;
+        }
+        const std::size_t live = eng_.order_count();
+        if (live > stats_.max_live_orders) stats_.max_live_orders = live;
+    }
+
+    void record(OpType t, OrderId id, Side s, Px px, Qty q, OrderId ref = 0) {
+        if (rec_) rec_->push_back(MeOp{id, q, ref, px, t, s, kOwnerExchange, 0});
+    }
+    void check(Status st) noexcept {
+        if (st != Status::Ok) ++stats_.engine_errors;
+    }
+
+    // Removes every phantom order at (s, px). Returns the qty removed.
+    Qty purge_level(Side s, Px px) {
+        scratch_.clear();
+        Qty sum = 0;
+        eng_.for_each_order(s, px, [&](const OrderInfo& o) {
+            if (o.owner == kOwnerExchange) {
+                scratch_.push_back(o);
+                sum += o.qty;
+            }
+            return true;
+        });
+        for (const OrderInfo& o : scratch_) {
+            record(OpType::Cancel, o.id, s, px, 0);
+            check(eng_.cancel(o.id));
+            ++stats_.cancels_full;
+        }
+        return sum;
+    }
+
+    // Removes d (> 0, <= phantom volume v) from phantom orders at (s, px).
+    template <class Fw>
+    void cancel_phantom(Side s, Px px, Qty d, Qty v, Fw& fw) {
+        stats_.cancel_qty += d;
+        auto take = [&](const OrderInfo& o, Qty c) {
+            if (c >= o.qty) {
+                record(OpType::Cancel, o.id, s, px, 0);
+                check(eng_.cancel(o.id));
+                ++stats_.cancels_full;
+            } else {
+                record(OpType::Modify, o.id, s, px, o.qty - c);
+                check(eng_.modify(o.id, px, o.qty - c, fw).status);
+                ++stats_.cancels_partial;
+            }
+        };
+        if (cfg_.cancel_model == CancelModel::Uniform) {
+            std::uint32_t k = 0;
+            while (d > 0) {
+                const std::uint64_t h = keyed_hash(cfg_.seed, cfg_.day, s, px, event_index_, k++);
+                const Qty r = static_cast<Qty>(uniform_below(h, static_cast<std::uint64_t>(v)));
+                Qty cum = 0;
+                OrderInfo pick{};
+                bool found = false;
+                eng_.for_each_order(s, px, [&](const OrderInfo& o) {
+                    if (o.owner != kOwnerExchange) return true;
+                    cum += o.qty;
+                    if (cum > r) {
+                        pick = o;
+                        found = true;
+                        return false;
+                    }
+                    return true;
+                });
+                if (!found) {  // engine/synth disagreement; never expected
+                    ++stats_.engine_errors;
+                    return;
+                }
+                ++stats_.uniform_picks;
+                const Qty c = pick.qty < d ? pick.qty : d;
+                take(pick, c);
+                d -= c;
+                v -= c;
+            }
+            return;
+        }
+        // Front / Back: collect the orders to touch first (the walk must not mutate).
+        scratch_.clear();
+        Qty need = d;
+        auto collect = [&](const OrderInfo& o) {
+            if (o.owner != kOwnerExchange) return true;
+            scratch_.push_back(o);
+            need -= o.qty;
+            return need > 0;
+        };
+        if (cfg_.cancel_model == CancelModel::Front)
+            eng_.for_each_order(s, px, collect);
+        else
+            eng_.for_each_order_rev(s, px, collect);
+        for (const OrderInfo& o : scratch_) {
+            const Qty c = o.qty < d ? o.qty : d;
+            take(o, c);
+            d -= c;
+        }
+        if (d > 0) ++stats_.engine_errors;
+    }
+
+    template <class Fw>
+    void set_level(Side s, Px px, Qty x, Ts exch_ts, Fw& fw, const Placement& pl) {
+        LevelState* L = &state(s, px);
+        if (in_snapshot_) L->snap_gen = gen_;
+        const Qty v = phantom_qty(s, px);
+        if (v != L->v) ++stats_.v_mismatch;
+        if (L->pending_trade > 0) {
+            if (x == v) {
+                ++stats_.recon_exact;
+            } else if (x > v) {
+                ++stats_.recon_readd;
+                stats_.recon_readd_qty += x - v;
+            } else {
+                ++stats_.recon_extra_cancel;
+                stats_.recon_extra_cancel_qty += v - x;
+            }
+        }
+        L->last_dec = x < L->x ? L->x - x : 0;
+        L->last_book_exch = exch_ts;
+        L->x = x;
+        L->pending_trade = 0;
+        L->pending_purge = 0;
+        Qty v_new = x;
+        if (x > v) {
+            uncross(s, px);
+            L = &state(s, px);  // uncross may grow levels_
+            Qty inc = x - v;
+            v_new = v;
+            if (pl.ahead_qty > 0) {
+                OrderInfo own{};
+                if (eng_.get(pl.ahead_of, own) && own.side == s && own.px == px) {
+                    const Qty a = pl.ahead_qty < inc ? pl.ahead_qty : inc;
+                    const OrderId id = next_id_++;
+                    record(OpType::AddBefore, id, s, px, a, pl.ahead_of);
+                    const Status st = eng_.add_before(id, pl.ahead_of, a, kOwnerExchange);
+                    check(st);
+                    ++stats_.phantom_adds_ahead;
+                    stats_.add_qty += a;
+                    if (st == Status::Ok) v_new += a;
+                    inc -= a;
+                }
+            }
+            if (inc > 0) {
+                const OrderId id = next_id_++;
+                record(OpType::Add, id, s, px, inc);
+                const ExecResult r = eng_.add_limit(id, s, px, inc, fw, kOwnerExchange);
+                check(r.status);
+                ++stats_.phantom_adds;
+                stats_.add_qty += inc;
+                v_new += r.status == Status::Ok ? r.remaining : 0;
+            }
+            L = &state(s, px);
+        } else if (x < v) {
+            cancel_phantom(s, px, v - x, v, fw);
+            L = &state(s, px);
+        }
+        L->v = v_new;
+        refresh(*L);
+    }
+
+    // Purges opposite-side phantom levels that a phantom add at (s, px) would cross.
+    void uncross(Side s, Px px) {
+        const Side o = s == Side::Bid ? Side::Ask : Side::Bid;
+        for (;;) {
+            const Px b = o == Side::Ask ? eng_.best_ask() : eng_.best_bid();
+            if (o == Side::Ask ? (b == kNoAsk || b > px) : (b == kNoBid || b < px)) return;
+            const Qty q = purge_level(o, b);
+            if (q == 0) return;  // only own orders left there: the add will trade with them
+            ++stats_.uncross_levels;
+            stats_.uncross_qty += q;
+            LevelState& L = state(o, b);
+            L.v -= q;
+            L.pending_purge += q;
+            refresh(L);
+        }
+    }
+
+    template <class Fw>
+    void replay_trade(const Event& e, Fw& fw) {
+        const Side taker = e.side == 0 ? Side::Bid : Side::Ask;
+        const Side maker = e.side == 0 ? Side::Ask : Side::Bid;
+        const Px px = e.price_ticks;
+        const Qty t = e.qty_lots;
+        const std::uint32_t li = index_.find(key(maker, px));
+        if (li != IdMap::kEmpty) {
+            ++stats_.trades_at_known_level;
+            const LevelState& L = levels_[li];
+            if (L.last_dec > 0 && L.last_book_exch >= e.exch_ts_us) {
+                ++stats_.dec_before_trade;
+                stats_.dec_before_trade_qty += L.last_dec < t ? L.last_dec : t;
+            }
+        }
+        const OrderId id = next_taker_++;
+        record(OpType::Ioc, id, taker, px, t);
+        Qty through = 0, own = 0;
+        auto f2 = [&](const Fill& f) {
+            if (f.px != px) through += f.qty;
+            if (f.maker_owner != kOwnerExchange) own += f.qty;
+            fw(f);
+        };
+        const ExecResult r = eng_.add_ioc(id, taker, px, t, f2);
+        check(r.status);
+        stats_.trade_qty += t;
+        stats_.trade_filled_qty += r.filled;
+        stats_.trade_unfilled_qty += r.remaining;
+        stats_.trade_through_qty += through;
+        stats_.trade_own_qty += own;
+        if (r.remaining > 0) ++stats_.trades_unfilled;
+    }
+
+    template <class Fw>
+    void end_snapshot(Fw& fw) {
+        in_snapshot_ = false;
+        for (std::size_t i = 0; i < levels_.size(); ++i) {
+            LevelState& L = levels_[i];
+            if (L.snap_gen == gen_ || (L.x == 0 && L.v == 0)) continue;
+            const Qty v = L.v;
+            ++stats_.snapshot_levels_cleared;
+            stats_.snapshot_qty_cleared += v;
+            set_level(L.side, L.px, 0, L.last_book_exch, fw, Placement{});  // never grows levels_
+        }
+    }
+
+    Engine& eng_;
+    L3SynthConfig cfg_;
+    OrderId next_id_;
+    OrderId next_taker_;
+    IdMap index_;                      // (side, px) -> levels_ index
+    std::vector<LevelState> levels_;   // never shrinks within a day
+    std::vector<OrderInfo> scratch_;
+    std::vector<MeOp>* rec_ = nullptr;
+    L3SynthStats stats_;
+    bool in_snapshot_ = false;
+    std::uint32_t gen_ = 0;
+    std::uint64_t event_index_ = 0;
+    Qty drift_qty_ = 0, unexpl_qty_ = 0;
+    std::uint64_t drift_levels_ = 0, unexpl_levels_ = 0;
+};
+
+}  // namespace mmsim

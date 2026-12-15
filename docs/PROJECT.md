@@ -267,6 +267,20 @@ trades:              exchange,symbol,timestamp,local_timestamp,id,side,price,amo
 - The headline figure will be re-measured on an idle machine at M9.
 - Optimisation ideas logged for M9: LTCG or an inline fast path for `apply`, and prefetching ladder slots.
 
+**M3 matching engine: preliminary numbers.** Machine busy with other agents; AMD Ryzen AI 9 HX 370, MSVC 14.52 `/O2 /Oi /MD`. `mebench`: warm-up 1 + median of 5; per-op `__rdtsc` (TSC 2.0 GHz, 20 ns timer overhead subtracted). Flows: synthetic `make_flow` seed 1 (2M ops), and real L3 flow from l3_synth on the first 30M events of BTCUSDT and ETHUSDT 2025-11-01 (29.0M / 32.8M ops). Logs: `results/m3/mebench_v1.txt`, `results/m3/mebench_opt1.txt`.
+- Correctness: the differential test (optimised vs v0) passed 100M random ops with 0 divergences (`mebench --diff`). The real flows also gave identical results, fills and final state.
+
+| Flow | v0 std::map+list | optimised v1 | + opt 1 (IdMap locality hash) |
+|---|---|---|---|
+| synthetic, M ops/s | 7.42 | 8.85 | 50.1 |
+| BTC real, M ops/s | 3.28 | 9.22 | 23.4 |
+| ETH real, M ops/s | 5.59 | 17.95 | 24.1 |
+| BTC add p50/p99 ns | 291/1032 | 140/401 | 50/200 |
+| BTC cancel p50/p99 ns | 200/1282 | 40/431 | 70/401 |
+
+- **Opt 1:** the v1 IdMap used Fibonacci hashing, which scatters sequential IDs, so every lookup missed into a 128 MB table. Opt 1 replaced it with a fold, `h = k ^ (k>>32); h ^= h>>20`, so consecutive IDs share cache lines. Kept, with the differential test green.
+- Further optimisations (hot/cold split, prefetch, smaller ladder slots) move to M9.
+
 *Still to come:*
 - the benchmark method: warm-up, median of 5 runs, and per-op `__rdtsc` latency with the timer overhead subtracted;
 - L2 replay throughput in events/s;
