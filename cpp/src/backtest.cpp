@@ -38,6 +38,8 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, EventSource& src, c
     AsConfig ac = rc.as;
     ac.extra_half_spread_ticks = extra;
     AsStrategy strat(ac);
+    FillGate gate(ac.gate);
+    const bool gated = ac.gate.on && sig && sig->has_fill_net();
     if (!rc.bp.gamma) R.gamma_ticks = ac.gamma;
     if (!rc.bp.requote) R.requote_ticks = ac.requote_ticks;
     if (!rc.bp.extra) R.extra_ticks = extra;
@@ -160,14 +162,27 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, EventSource& src, c
         const Qty pos = sim->portfolio().position();
         // ML hook: latest value visible at T, log-return -> ticks (s_hat * s / tick)
         double signal_ticks = 0.0;
+        bool fresh = false;
         if (sig) {
             sig->advance_to(T);
-            if (sig->fresh(T, sig_max_age)) {
+            fresh = sig->fresh(T, sig_max_age);
+            if (fresh) {
                 signal_ticks = sig->value() * mid;
                 ++R.signal_decisions;
             }
         }
-        const QuoteTarget tg = strat.target(mid, bb, ba, sigma.var_per_s(), pos, signal_ticks);
+        QuoteTarget tg = strat.target(mid, bb, ba, sigma.var_per_s(), pos, signal_ticks);
+        if (gated) {
+            if (fresh) {
+                ++gate.stats.predicted;
+                const bool bid_ok = gate.allow(0, sig->fill_net_bp(0, static_cast<double>(tg.bid)), pos, strat.q_max_lots());
+                const bool ask_ok = gate.allow(1, sig->fill_net_bp(1, static_cast<double>(tg.ask)), pos, strat.q_max_lots());
+                tg.bid_on = tg.bid_on && bid_ok;
+                tg.ask_on = tg.ask_on && ask_ok;
+            } else {
+                gate.no_prediction();
+            }
+        }
         // Both sides' cancels go out before any submit (shared message FIFO).
         const Px want_px[2] = {tg.bid, tg.ask};
         bool place[2];
@@ -285,6 +300,7 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, EventSource& src, c
     const double pnl = R.eq_final - R.eq_start;
     R.decomp_error = R.spread_capture + R.inventory_pnl - R.maker_fees - R.liq_cost - R.liq_fees - pnl;
     R.decomp_ok = std::fabs(R.decomp_error) <= 1e-6 * (1.0 + std::fabs(pnl) + std::fabs(sim->portfolio().fees()));
+    R.gate = gate.stats;
     R.st = sim->stats();
     R.ss = sim->synth_stats();
     R.pf = sim->portfolio();

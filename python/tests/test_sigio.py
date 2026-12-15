@@ -14,7 +14,8 @@ import numpy as np
 import pytest
 
 from mmml.data.evt import read_sig, write_sig
-from mmml.ml.sigio import SIG_V2_HEADER, SigMeta, from_run, main, read_sig_any, visible_ts, write_sig_v2
+from mmml.ml.sigio import (SIG_V2_HEADER, SigMeta, from_run, main, read_sig_any, read_sig_v3, visible_ts, write_sig_v2,
+                           write_sig_v3)
 
 FIXTURE_PATH = Path(__file__).resolve().parents[2] / "cpp" / "tests" / "fixtures" / "sig_v2_roundtrip.sig"
 FIXTURE_META = SigMeta(date=20250601, symbol="BTCUSDT", horizon_us=1_000_000, model_latency_us=1000,
@@ -174,3 +175,33 @@ def test_from_run_needs_the_signal_line_of_a_real_test_day(tmp_path, monkeypatch
         from_run(rd)
     led.record("e2", "BTCUSDT", 20250605, prereg_sha256="p", model_sha256=sha, variant="primary")
     assert not (rd / "sig_v2").exists()
+
+
+V3_PATH = FIXTURE_PATH.with_name("sig_v3_roundtrip.sig")
+V3_DIST = [0.0, 1.0, 4.0]
+V3_BID = np.array([[-3.0, -2.0, 1.0], [-4.0, -4.0, -4.0]])
+V3_ASK = np.array([[0.5, 0.25, -0.5], [2.0, 3.0, 9.0]])
+
+
+def test_v3_roundtrip_fixture_bytes(tmp_path):
+    p = write_sig_v3(tmp_path / "f.sig", FIXTURE_TS[:2], [966841.5, 966842.0], V3_DIST, V3_BID, V3_ASK, FIXTURE_META)
+    if os.environ.get("MMML_REGEN_FIXTURES"):
+        V3_PATH.write_bytes(p.read_bytes())
+    assert V3_PATH.read_bytes() == p.read_bytes(), "writer output drifted from the C++ fixture"
+    meta, dist, rec = read_sig_v3(p)
+    assert (meta.version, meta.symbol, meta.horizon_us, meta.model_sha256) == (3, "BTCUSDT", 1_000_000, FIXTURE_META.model_sha256)
+    np.testing.assert_array_equal(dist, V3_DIST)
+    np.testing.assert_array_equal(rec["ts_us"], FIXTURE_TS[:2])
+    np.testing.assert_array_equal(rec["mid_ticks"], np.float32([966841.5, 966842.0]))
+    np.testing.assert_array_equal(rec["bid"], V3_BID)
+    np.testing.assert_array_equal(rec["ask"], V3_ASK)
+    with pytest.raises(ValueError, match="version"):
+        read_sig_any(p)  # a mid-forecast reader cannot misread it
+
+
+@pytest.mark.parametrize("change", [{"dist_bp": [0.0, 0.0, 4.0]}, {"mid_ticks": [0.0, 1.0]}, {"bid": V3_BID[:, :2]},
+                                    {"ask": V3_ASK * np.nan}, {"ts_us": [2, 1]}])
+def test_v3_rejects_bad_input(tmp_path, change):
+    a = dict(ts_us=[1, 2], mid_ticks=[10.0, 10.0], dist_bp=V3_DIST, bid=V3_BID, ask=V3_ASK)
+    with pytest.raises(ValueError):
+        write_sig_v3(tmp_path / "x.sig", **{**a, **change}, meta=FIXTURE_META)

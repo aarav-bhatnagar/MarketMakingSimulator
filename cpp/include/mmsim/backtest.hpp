@@ -22,6 +22,10 @@
 // forward mid log-return. At grid time T only records with ts + model latency <= T are
 // consumed, and the value is used only while fresh(T, 100 ms + model latency); otherwise
 // the quoter falls back to plain AS for that decision.
+//
+// Fill-quality gate (AsConfig::gate): needs a version 3 stream, under the same visibility and
+// freshness rules. The target quotes are computed first, then a side whose predicted net result
+// at its target price is too low is withdrawn. Without a fresh prediction: plain AS.
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -100,6 +104,7 @@ struct DayResult {
     Portfolio pf{1.0, 1.0, 0};
     bool ledger_ok = false, engine_ok = false, qmax_ok = false, decomp_ok = false;
     std::uint64_t signal_decisions = 0;  // decisions taken with a fresh signal value
+    FillGateStats gate;
 };
 
 // One row per decision-grid step from the start of quoting (display only: recording never

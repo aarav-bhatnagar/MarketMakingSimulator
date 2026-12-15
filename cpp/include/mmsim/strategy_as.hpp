@@ -27,6 +27,15 @@
 
 namespace mmsim {
 
+// Fill-quality gate (SPEC §6): quote a side only while the predicted net result of a fill there
+// is good enough. Off by default, and then nothing changes.
+struct FillGateConfig {
+    bool on = false;
+    double min_net_bp = 0.0;     // withdraw a side when its prediction is below this
+    double hysteresis_bp = 0.0;  // ... and quote it again only at min_net_bp + hysteresis_bp or above
+    double reduce_frac = 0.5;    // when |q| > reduce_frac * q_max, the side that reduces |q| is never withdrawn
+};
+
 struct AsConfig {
     double gamma = 0.001;            // risk aversion, 1/(tick * q_unit)
     double tau_s = 10.0;             // rolling horizon (s)
@@ -44,6 +53,7 @@ struct AsConfig {
     double alpha = 0.0;              // ML: r' = r + alpha * signal_ticks
     double beta = 0.0;               // ML spread skew: widen the side the signal points against
     double extra_half_spread_ticks = 0.0;  // fill-matched control: widen both sides
+    FillGateConfig gate;
 };
 
 // Debiased EWMA of the mid variance rate (ticks^2 / s).
@@ -116,6 +126,44 @@ struct QuoteTarget {
     double half_spread = 0;  // delta / 2 + extra (ticks)
     Px bid = 0, ask = 0;
     bool bid_on = false, ask_on = false;
+};
+
+struct FillGateStats {
+    std::uint64_t predicted = 0;         // decisions with a fresh prediction
+    std::uint64_t withheld[2] = {0, 0};  // of these, the ones that withdrew the bid, the ask
+    std::uint64_t overrides = 0;         // a side kept only because it reduces the inventory
+    std::uint64_t flips = 0;             // changes of either side's state
+};
+
+// State of the gate for both sides. Without a fresh prediction the side is quoted as in plain
+// AS, and its state returns to open.
+class FillGate {
+public:
+    explicit FillGate(const FillGateConfig& c = {}) noexcept : c_(c) {}
+
+    void no_prediction() noexcept { open_[0] = open_[1] = true; }
+
+    // May this side (0 = bid, 1 = ask) be quoted, given its prediction in bp?
+    [[nodiscard]] bool allow(int side, double net_bp, Qty position, Qty q_max) noexcept {
+        const bool was = open_[side];
+        const bool now = net_bp >= (was ? c_.min_net_bp : c_.min_net_bp + c_.hysteresis_bp);
+        if (now != was) ++stats.flips;
+        open_[side] = now;
+        if (now) return true;
+        const double reducing = static_cast<double>(side == 0 ? -position : position);
+        if (reducing > c_.reduce_frac * static_cast<double>(q_max)) {
+            ++stats.overrides;
+            return true;
+        }
+        ++stats.withheld[side];
+        return false;
+    }
+
+    FillGateStats stats;
+
+private:
+    FillGateConfig c_;
+    bool open_[2] = {true, true};
 };
 
 enum class SideAction : std::uint8_t { None = 0, Keep, Cancel, Replace, Place };

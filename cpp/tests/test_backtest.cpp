@@ -52,6 +52,29 @@ SigStream make_sig(Ts t0, Ts t1, Fn&& value, Ts latency = 1000) {
     return s;
 }
 
+// .sig v3 image with one distance node: net(ts, side) at every distance.
+template <class Fn>
+SigStream make_fill_sig(Ts t0, Ts t1, Fn&& net, Ts latency = 1000) {
+    std::vector<std::byte> b(kSigV2HeaderBytes + 4);
+    std::memcpy(b.data(), kSigMagic, 8);
+    const std::uint32_t h[2] = {3, kDate}, one = 1;
+    std::memcpy(b.data() + 8, h, 8);
+    std::memcpy(b.data() + 16, "TEST", 4);
+    std::memcpy(b.data() + 120, &one, 4);
+    std::uint64_t n = 0;
+    for (Ts t = (t0 / 100'000 + 1) * 100'000; t <= t1; t += 100'000, ++n) {
+        std::byte r[24] = {};
+        const float v[4] = {1000.0f, 0.0f, net(t, 0), net(t, 1)};
+        std::memcpy(r, &t, 8);
+        std::memcpy(r + 8, v, 16);
+        b.insert(b.end(), r, r + 24);
+    }
+    std::memcpy(b.data() + 48, &n, 8);
+    SigStream s;
+    REQUIRE(s.load(b, latency, kDate, "TEST"));
+    return s;
+}
+
 bool same_fills(const std::vector<FillRow>& a, const std::vector<FillRow>& b) {
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i)
@@ -482,4 +505,98 @@ TEST_CASE("fill_match: success and failure flags") {
     r = go(c, [](double x) { return std::uint64_t{x < 1 ? 900u : x < 2 ? 1200u : x < 5 ? 800u : 100u}; });
     CHECK(r.status == FillMatchStatus::NonMonotone);
     CHECK_FALSE(r.monotone);
+}
+
+TEST_CASE("backtest: fill gate off, always passing or without a fresh prediction is plain AS") {
+    const auto ev = long_day();
+    const EvtHeader h = make_evt_header(kDate, "TEST", 0.1, 0.001, ev.size());
+    const Ts t0 = ev.front().local_ts_us, t1 = ev.back().local_ts_us;
+    DayConfig c = day_cfg();
+    std::vector<FillRow> plain, f;
+    const DayResult base = run_day(c, h, ev, {}, 0.0, false, nullptr, plain);
+    REQUIRE(base.maker_fills > 10);
+
+    const auto bad = [](Ts, int) { return -9.0f; };
+    SigStream s = make_fill_sig(t0, t1, bad);
+    DayResult r = run_day(c, h, ev, {}, 0.0, false, &s, f);  // gate off: the file has no effect
+    CHECK(same_fills(plain, f));
+    CHECK(r.eq_final == base.eq_final);
+    CHECK(r.gate.predicted == 0);
+
+    c.as.gate.on = true;
+    c.as.gate.min_net_bp = -9.0;
+    r = run_day(c, h, ev, {}, 0.0, false, &s, f);  // at the threshold: quoted
+    CHECK(same_fills(plain, f));
+    CHECK(r.gate.predicted > 0);
+    CHECK(r.gate.flips == 0);
+
+    c.as.gate.min_net_bp = -5.0;
+    SigStream old = make_fill_sig(t0, base.start_ts - 1'000'000, bad);
+    r = run_day(c, h, ev, {}, 0.0, false, &old, f);
+    CHECK(same_fills(plain, f));
+    CHECK(r.gate.predicted == 0);
+
+    // Predictions below the threshold throughout: only decisions before the first visible
+    // record could quote, and there are none.
+    r = run_day(c, h, ev, {}, 0.0, false, &s, f);
+    CHECK(r.maker_fills == 0);
+    CHECK(r.gate.withheld[0] == r.gate.predicted);
+    CHECK(r.gate.withheld[1] == r.gate.predicted);
+}
+
+TEST_CASE("backtest: the fill gate withdraws one side, and lets inventory out") {
+    const auto ev = long_day();
+    const EvtHeader h = make_evt_header(kDate, "TEST", 0.1, 0.001, ev.size());
+    const Ts t0 = ev.front().local_ts_us, t1 = ev.back().local_ts_us;
+    DayConfig c = day_cfg();
+    c.as.gate.on = true;
+    // The ask is always below the threshold, so it may only sell down from above the fraction.
+    SigStream s = make_fill_sig(t0, t1, [](Ts, int side) { return side == 0 ? 1.0f : -1.0f; });
+    std::vector<FillRow> f;
+    std::vector<TraceRow> tr;
+    const DayResult r = run_day(c, h, ev, {}, 0.0, false, &s, f, &tr);
+    CHECK((r.ledger_ok && r.engine_ok && r.qmax_ok && r.decomp_ok));
+    int sells = 0;
+    for (const FillRow& x : f) {
+        if (x.src == FillSource::Liquidation || x.side == Side::Bid) continue;
+        ++sells;
+        // Position at the last decision whose cancel would have arrived before this sale.
+        Qty pos = 0;
+        for (const TraceRow& t : tr)
+            if (t.ts + c.exec.latency.cancel_us <= x.exch_ts) pos = t.position;
+        CHECK(2 * pos > r.q_max);
+    }
+    CHECK(sells > 0);
+    CHECK(r.gate.overrides > 0);
+}
+
+TEST_CASE("backtest: a fill prediction is not used before it is available") {
+    const auto ev = long_day();
+    const EvtHeader h = make_evt_header(kDate, "TEST", 0.1, 0.001, ev.size());
+    const Ts t0 = ev.front().local_ts_us, t1 = ev.back().local_ts_us;
+    DayConfig c = day_cfg();
+    std::vector<FillRow> f;
+    const DayResult base = run_day(c, h, ev, {}, 0.0, false, nullptr, f);
+    const Ts cut = (base.start_ts + t1) / 2 / 100'000 * 100'000;
+    c.as.gate.on = true;
+    for (const Ts latency : {Ts{1}, Ts{1000}, Ts{100'000}, Ts{150'000}}) {
+        std::vector<TraceRow> a, b;
+        // Passing throughout, against failing from the record stamped `cut` on.
+        SigStream pass = make_fill_sig(t0, t1, [](Ts, int) { return 1.0f; }, latency);
+        SigStream fail = make_fill_sig(t0, t1, [&](Ts t, int) { return t >= cut ? -1.0f : 1.0f; }, latency);
+        run_day(c, h, ev, {}, 0.0, false, &pass, f, &a);
+        run_day(c, h, ev, {}, 0.0, false, &fail, f, &b);
+        REQUIRE(a.size() == b.size());
+        const Ts first = (cut + latency + 99'999) / 100'000 * 100'000;  // first decision that may know it
+        bool seen = false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (a[i].ts < first) REQUIRE((a[i].bid == b[i].bid && a[i].ask == b[i].ask && a[i].equity == b[i].equity));
+            if (a[i].ts == first) {
+                seen = true;
+                CHECK((a[i].bid != kNoBid && a[i].ask != kNoAsk));
+                CHECK((b[i].bid == kNoBid || b[i].ask == kNoAsk));  // and it is used as soon as it is
+            }
+        }
+        CHECK(seen);
+    }
 }

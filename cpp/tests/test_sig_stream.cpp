@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -205,4 +206,53 @@ TEST_CASE("sig_stream: default max age is grid + latency; a value from before a 
     CHECK(s.stale(5'100'000 + lat - 1, max_age));  // still the pre-gap value
     CHECK(s.advance_to(5'100'000 + lat));
     CHECK(s.fresh(5'100'000 + lat, max_age));
+}
+
+TEST_CASE("sig_stream: version 3 written by Python, interpolated at the quoted distance") {
+    std::vector<std::byte> img;
+    std::string err;
+    REQUIRE(read_file_bytes("cpp/tests/fixtures/sig_v3_roundtrip.sig", img, err));
+    SigStream s;
+    REQUIRE(s.load(img, 1000, 20250601, "BTCUSDT"));
+    CHECK(s.meta().version == 3);
+    CHECK(s.meta().n_nodes == 3);
+    CHECK(s.meta().horizon_us == 1'000'000);
+    CHECK(std::string_view(s.meta().model_id) == "fixture_model_v2");
+    CHECK(s.has_fill_net());
+    REQUIRE(s.size() == 2);
+    s.advance_to(1'000'999);
+    CHECK_FALSE(s.valid());  // same latency rule as every version
+    s.advance_to(1'001'000);
+    REQUIRE(s.valid());
+    CHECK(s.value() == 0.0);
+    // Nodes 0, 1, 4 bp around the mid 966841.5: bid -3, -2, 1 and ask 0.5, 0.25, -0.5.
+    const double mid = 966841.5;
+    const auto bid = [&](double d) { return s.fill_net_bp(0, mid / (1 + d * 1e-4)); };
+    const auto ask = [&](double d) { return s.fill_net_bp(1, mid / (1 - d * 1e-4)); };
+    CHECK(bid(0) == doctest::Approx(-3.0));
+    CHECK(bid(0.5) == doctest::Approx(-2.5));
+    CHECK(bid(1) == doctest::Approx(-2.0));
+    CHECK(bid(2.5) == doctest::Approx(-0.5));
+    CHECK(bid(50) == 1.0);
+    CHECK(bid(-3) == -3.0);
+    CHECK(ask(2.5) == doctest::Approx(-0.125));
+    CHECK(ask(9) == -0.5);
+    s.advance_to(1'101'000);
+    CHECK(s.fill_net_bp(0, mid) == -4.0);
+
+    const auto bad = [&](std::size_t off, auto v) {
+        auto b = img;
+        put(b, off, v);
+        SigStream t;
+        return !t.load(b, 1000) && t.size() == 0;
+    };
+    CHECK(bad(120, std::uint32_t{0}));
+    CHECK(bad(120, std::uint32_t{65}));
+    CHECK(bad(120, std::uint32_t{2}));
+    CHECK(bad(48, std::uint64_t{3}));
+    CHECK(bad(132, 0.0f));                                         // distances not increasing
+    CHECK(bad(140 + 8, 0.0f));                                     // mid
+    CHECK(bad(140 + 16, std::numeric_limits<float>::infinity()));  // a prediction
+    img.resize(135);
+    CHECK_FALSE(s.load(img, 1000));
 }

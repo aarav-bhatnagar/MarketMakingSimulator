@@ -199,3 +199,32 @@ TEST_CASE("strategy_as: k calibration recovers an exponential depth profile") {
     few.add(1000, 999.5);
     CHECK_FALSE(few.fit(1800.0, 20).ok);
 }
+
+TEST_CASE("fill gate: threshold, hysteresis, reducing side, no prediction") {
+    FillGateConfig c;
+    c.on = true;
+    c.min_net_bp = -2.0;
+    c.hysteresis_bp = 1.0;
+    c.reduce_frac = 0.5;
+    FillGate g(c);
+    CHECK(g.allow(0, -2.0, 0, 10));        // at the threshold: quoted
+    CHECK_FALSE(g.allow(0, -2.1, 0, 10));  // below: withdrawn
+    CHECK_FALSE(g.allow(0, -1.5, 0, 10));  // inside the band: stays withdrawn
+    CHECK(g.allow(1, -1.5, 0, 10));        // the ask has its own state
+    CHECK(g.allow(0, -1.0, 0, 10));        // at the upper edge: back
+    CHECK(g.allow(0, -1.5, 0, 10));        // inside the band: stays
+    CHECK(g.stats.flips == 2);
+    CHECK(g.stats.withheld[0] == 2);
+    CHECK(g.stats.withheld[1] == 0);
+
+    // Long 6 of 10: the ask reduces and is kept, the bid is not. At exactly half, neither.
+    CHECK(g.allow(1, -9.0, 6, 10));
+    CHECK_FALSE(g.allow(0, -9.0, 6, 10));
+    CHECK(g.stats.overrides == 1);
+    CHECK_FALSE(g.allow(1, -9.0, 5, 10));
+    CHECK(g.allow(0, -9.0, -6, 10));
+    // The override does not reopen the side's state, a missing prediction does.
+    CHECK_FALSE(g.allow(0, -1.5, 0, 10));
+    g.no_prediction();
+    CHECK(g.allow(0, -1.5, 0, 10));
+}
