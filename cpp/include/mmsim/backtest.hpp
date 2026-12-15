@@ -23,6 +23,8 @@
 // consumed, and the value is used only while fresh(T, 100 ms + model latency); otherwise
 // the quoter falls back to plain AS for that decision.
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -35,10 +37,24 @@ namespace mmsim {
 
 inline constexpr Ts kMinuteUs = 60'000'000;
 
+// Quote settings in basis points (SPEC §6), so that one value means the same on every day.
+// A setting given here replaces its tick field in AsConfig. The conversion happens once, with
+// the mid at the end of the warm-up, before the first quote:
+//   ticks_per_bp = mid_ticks * 1e-4,  gamma = gamma_bp / ticks_per_bp,
+//   requote_ticks = max(1, requote_bps * ticks_per_bp),  extra = extra_bps * ticks_per_bp.
+// The results are not rounded: they are doubles in the quote math, and only the quote prices
+// are rounded to ticks. With a requote threshold below 1 tick every move would requote, which
+// is what 1 tick does, so 1 is the minimum.
+struct BpConfig {
+    std::optional<double> gamma, requote;  // 1/(bp * q_unit) and bp
+    bool extra = false;                    // the `extra` argument of run_day is in bp
+};
+
 struct DayConfig {
     Ts warmup_us = 30 * kMinuteUs, step_us = 100'000, pnl_us = kMinuteUs, adverse_us = 1'000'000;
     ExecConfig exec;  // tick, lot, day are taken from the .evt header
     AsConfig as;
+    BpConfig bp;
     // Tests only (no app sets it): added to the final equity, in quote currency, to prove
     // that the decomposition check can fail.
     double test_equity_fault = 0.0;
@@ -60,6 +76,9 @@ struct FillRow {
 struct DayResult {
     KFit kfit;
     double mid_start = 0;
+    // The quote settings in use, in ticks. Those given in bp are NaN until quoting starts.
+    double gamma_ticks = std::numeric_limits<double>::quiet_NaN(), requote_ticks = gamma_ticks,
+           extra_ticks = gamma_ticks;
     double k_used = 0, median_touch = 0, var_at_start = 0, var_sum = 0;
     std::uint64_t var_n = 0;
     Qty size = 0, q_max = 0;
@@ -91,7 +110,7 @@ struct TraceRow {
     Px bid, ask;    // our working quotes after the decision; kNoBid / kNoAsk when none
 };
 
-// Runs one day (or slice). extra = fill-matched half-spread widening (ticks); flat = no
+// Runs one day (or slice). extra = half-spread widening (ticks, or bp if rc.bp.extra); flat = no
 // trading; sig may be null (plain AS) and is rewound first. fills is overwritten; trace,
 // if given, is overwritten with the grid rows.
 DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Event> ev, std::span<const GapRange> gaps,

@@ -30,6 +30,9 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
     AsConfig ac = rc.as;
     ac.extra_half_spread_ticks = extra;
     AsStrategy strat(ac);
+    if (!rc.bp.gamma) R.gamma_ticks = ac.gamma;
+    if (!rc.bp.requote) R.requote_ticks = ac.requote_ticks;
+    if (!rc.bp.extra) R.extra_ticks = extra;
     SigmaEwma sigma(ac.sigma_half_life_s);
     KCalibrator kc;
     TouchMedian touch(static_cast<std::size_t>(2 * rc.warmup_us / rc.step_us + 16));
@@ -112,6 +115,11 @@ DayResult run_day(const DayConfig& rc, const EvtHeader& hdr, std::span<const Eve
             R.q_max = strat.q_max_lots();
             R.var_at_start = sigma.var_per_s();
             R.mid_start = mid;
+            const double ticks_per_bp = mid * 1e-4;
+            if (rc.bp.gamma) R.gamma_ticks = *rc.bp.gamma / ticks_per_bp;
+            if (rc.bp.requote) R.requote_ticks = std::max(1.0, *rc.bp.requote * ticks_per_bp);
+            if (rc.bp.extra) R.extra_ticks = extra * ticks_per_bp;
+            strat.set_quote_params(R.gamma_ticks, R.requote_ticks, R.extra_ticks);
             inv_mark = mid;
             quoting = true;
             R.started = true;

@@ -22,7 +22,8 @@ results exist yet; nothing here may be quoted as a result.
    read. A repeat of (exp_id, stage, symbol, day) raises `TestDayReused` unless
    `--rerun-reason` is given, and the rerun is still logged. A pre-check fails before any
    run dir is created. The check and the append run under a lock file. `stage="signal"`
-   here; the mmsim backtest must log `stage="simulate"`.
+   here; the mmsim backtest logs `stage="simulate"`. Runs on dev days only go to
+   `results/dev_ledger.jsonl` with a null prereg hash (SPEC §7.1).
 7. Run dir `results/runs/<UTC>_<exp-id>/` holds config.json (with the prereg hash),
    git.json, inputs.json (size + SHA-256 of the first and last 1 MB), dev_tuning.json,
    folds/*.json, models/*, sig/*, and metrics.json.

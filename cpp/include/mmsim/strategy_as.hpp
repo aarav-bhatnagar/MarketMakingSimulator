@@ -132,6 +132,11 @@ public:
     [[nodiscard]] Qty q_max_lots() const noexcept { return q_max_; }
     [[nodiscard]] const AsConfig& config() const noexcept { return cfg_; }
     void set_extra_half_spread(double ticks) noexcept { cfg_.extra_half_spread_ticks = ticks; }
+    void set_quote_params(double gamma, double requote_ticks, double extra_ticks) noexcept {
+        cfg_.gamma = gamma;
+        cfg_.requote_ticks = requote_ticks;
+        cfg_.extra_half_spread_ticks = extra_ticks;
+    }
 
     // Total AS spread delta (ticks) for variance rate var_per_s (ticks^2/s).
     [[nodiscard]] double total_spread(double var_per_s) const noexcept;

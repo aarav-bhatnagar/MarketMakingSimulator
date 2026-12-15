@@ -124,3 +124,38 @@ def test_the_real_ledger_needs_a_prereg(feat, tmp_path):
         run_walkforward(["BTCUSDT"], "1s", TrainConfig(), "x", feat, tmp_path / "runs", DEFAULT_LEDGER,
                         prereg_path=tmp_path / "none.json", log=lambda *_: None)
     assert not (tmp_path / "runs").exists()
+
+
+def test_dev_runs_ignore_the_prereg_and_use_the_dev_ledger(feat, tmp_path, monkeypatch):
+    from mmml.ml import walkforward as wf
+    from mmml.ml.splits import DEV_DATES
+    dev, test = tmp_path / "dev_ledger.jsonl", tmp_path / "test_ledger.jsonl"
+    monkeypatch.setattr(wf, "DEFAULT_DEV_LEDGER", dev)
+    monkeypatch.setattr(wf, "DEFAULT_LEDGER", test)
+    days = tmp_path / "dev"
+    for d in DEV_DATES:
+        write_day(days, *make_day("BTCUSDT", d, n_rows=1500))
+    prereg = tmp_path / "FAKE_prereg.json"
+    cfg = TrainConfig(model="ridge", feature_set="obi")
+
+    def run(exp, feature_dir=days, **kw):
+        return run_walkforward(["BTCUSDT"], "1s", cfg, exp, feature_dir, tmp_path / "runs", min_test_index=4,
+                               prereg_path=prereg, log=lambda *_: None, **kw)
+
+    run("before")
+    prereg.write_text("{}")  # would be refused for a test day
+    rd = run("after")
+    lines = [json.loads(x) for x in dev.read_text().splitlines()]
+    assert [(e["exp_id"], e["day"], e["prereg_sha256"]) for e in lines] == [("before", 20250301, None),
+                                                                            ("after", 20250301, None)]
+    assert json.loads((rd / "config.json").read_text())["prereg"] is None
+    with pytest.raises(SystemExit, match="test ledger"):
+        run("x", ledger_path=test)
+    write_day(days, *make_day("BTCUSDT", 20250401, n_rows=1500))
+    with pytest.raises(SystemExit, match="both dev days and test days"):
+        run("x")
+    with pytest.raises(SystemExit, match="dev ledger"):
+        run("x", feature_dir=feat, ledger_path=dev)
+    with pytest.raises(ValueError, match="frozen"):  # test days: the prereg must be valid
+        run("x", feature_dir=feat)
+    assert not test.exists() and len(dev.read_text().splitlines()) == 2

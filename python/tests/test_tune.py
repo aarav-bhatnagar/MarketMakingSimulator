@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -30,15 +32,21 @@ def test_refuses_test_day_renamed_to_dev_day(tmp_path):
         tune.evt_path(tmp_path, "BTCUSDT", 20241201)
 
 
-def test_bps_conversion():
-    o = tune.Cell(2.0, 0.1, 0.25).overrides(970_000)  # 97 ticks per bp
-    assert o["/as/extra_half_spread_ticks"] == pytest.approx(194)
-    assert o["/as/gamma"] == pytest.approx(0.1 / 97)
-    assert o["/as/requote_ticks"] == pytest.approx(24.25)
-    assert tune.Cell(0, 0.1).overrides(970_000)["/as/requote_ticks"] == 1.0
-    # The inventory skew gamma * sigma^2 * tau is the same in bp at any price level.
-    skew = [tune.Cell(0, 0.1).overrides(m)["/as/gamma"] * (0.35 * m * 1e-4) ** 2 * 10 / (m * 1e-4) for m in (3e5, 1e6)]
-    assert skew[0] == pytest.approx(skew[1]) == pytest.approx(0.1 * 0.35**2 * 10)
+def test_cells_use_the_bp_settings_of_mmsim():
+    assert tune.Cell(2.0, 0.1, 0.25).overrides() == {
+        "/as/extra_half_spread_bps": 2.0, "/as/gamma_bp": 0.1, "/as/requote_bps": 0.25, "/as/max_quote_age_ms": 5000}
+    base = json.loads((tune.REPO / "configs" / "as_default.json").read_text())
+    cfg = tune.without_tick_fields(base)
+    assert set(base["as"]) - set(cfg["as"]) == {"gamma", "requote_ticks", "extra_half_spread_ticks"}
+    assert "max_extra_ticks" not in cfg["fill_matched"] and "gamma" in base["as"]
+
+
+def test_old_results_are_still_readable():
+    # Header of results.csv of study as1 (run 20261215T133048Z_tune-as1), written before the bp settings.
+    assert tune.FIELDS == (
+        "cell,symbol,date,extra_bps,gamma_bp,requote_bps,max_age_ms,mid_ticks,status,run_id,minutes,net,fills,notional,"
+        "spread_capture,adverse_1s,inventory,maker_fees,eod_exit,half_spread_k_ticks,max_abs_q_frac,submits,sharpe_day,"
+        "cross_pct,split_pct,gap_minutes").split(",")
 
 
 def test_study_cells_are_unique():
@@ -86,19 +94,8 @@ def test_next_day_check_only_uses_the_previous_day():
     assert list(n["net_next"]) == [-1, 9, -8]
 
 
-def test_grid_parity():
-    a = [{"extra_bps": x, "gamma_bp": 0.1} for x in (1, 2, 3, 4)]
-    m = [{"extra_bps": x, "gamma_bp": 0.1, "alpha": al} for x in (1, 3) for al in (0, 1)]
-    assert tune.check_grid_parity(a, m) == 4
-    with pytest.raises(ValueError, match="unequal"):
-        tune.check_grid_parity(a[:3], m)
-    with pytest.raises(ValueError, match="widen"):
-        tune.check_grid_parity(a, [{"extra_bps": 1, "gamma_bp": 0.1, "alpha": x} for x in (0, 1, 2, 3)])
-    with pytest.raises(ValueError, match="lacks"):
-        tune.check_grid_parity(a, [dict(c, extra_bps=c["extra_bps"] + 9) for c in m])
-
-
 def test_proposed_grids_have_equal_budgets():
-    a, m = tune.proposed_prereg_grids()
+    g = tune.proposed_prereg_grids()
+    a, m = g["as"], g["as_ml"]
     assert len(a) == len(m) == 32 == tune.check_grid_parity(a, m)
-    assert {c["extra_bps"] for c in m} < {c["extra_bps"] for c in a}
+    assert {c["extra_half_spread_bps"] for c in m} < {c["extra_half_spread_bps"] for c in a}

@@ -6,6 +6,7 @@
 // usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME]
 //              [--sig FILE] [--set /json/pointer=value]...
 //              [--prereg FILE --selection FILE [--ablation NAME] [--rerun-reason TEXT]]
+//              [--stage validation --prereg FILE [--ablation NAME] [--rerun-reason TEXT]]
 //   --minutes N : only the first N minutes of the day's local time (warm-up included)
 //   --sig FILE  : .sig of the same day and symbol (AS + ML); required when alpha or beta != 0
 //   --prereg, --selection : the frozen pre-registration and the fold's frozen selection
@@ -13,12 +14,21 @@
 //                 BTCUSDT, ETHUSDT) or the generated demo market (SYNTHETIC 20000101). The
 //                 run must then equal them field by field, the git tree must be clean, and
 //                 every run_day first appends a line to <repo>/results/test_ledger.jsonl.
+//   --stage validation : tune on a test day that is the validation day of a later fold. The
+//                 settings must be a point of the prereg's grids, and the ledger must show that
+//                 the day's test runs of both primary arms have finished. Takes no --selection.
 //   --ablation  : run the named ablation of the prereg instead of its primary_config
 //   --rerun-reason : allow a logged repeat of a test day with the same configuration
-//   --set       : override a config value, e.g. --set /as/gamma=0.01 (value parsed as JSON)
+//   --set       : override a config value, e.g. --set /as/gamma=0.01 (value parsed as JSON;
+//                 null removes the config file's value)
+//
+// as.gamma, as.requote_ticks and as.extra_half_spread_ticks can be given in basis points
+// instead, as as.gamma_bp, as.requote_bps and as.extra_half_spread_bps; run_day converts them
+// with the mid at the end of the warm-up. Giving both forms of one setting is an error.
+// fill_matched then searches in bp, up to fill_matched.max_extra_bps.
 //
 // Arms (SPEC §8): "as" (the baseline), "flat" (no trading control) and "fill_matched"
-// (AS with both quotes widened by extra_half_spread_ticks, bisected until its maker
+// (AS with both quotes widened by the extra half-spread, bisected until its maker
 // fill count is within fill_matched.tolerance of fill_matched.target_fills).
 //
 // Exit codes: 0 ok, 1 I/O or input error, 2 usage or config error, 3 a run check failed,
@@ -35,6 +45,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -103,9 +114,52 @@ json default_config() {
         {"fill_matched", {{"target_fills", 0}, {"tolerance", 0.01}, {"max_iter", 12}, {"max_extra_ticks", 4096.0}}}};
 }
 
+// Settings that exist in ticks and in basis points.
+struct UnitPair {
+    const char *ticks, *bps;
+};
+constexpr UnitPair kUnitPairs[] = {{"/as/gamma", "/as/gamma_bp"},
+                                   {"/as/requote_ticks", "/as/requote_bps"},
+                                   {"/as/extra_half_spread_ticks", "/as/extra_half_spread_bps"},
+                                   {"/fill_matched/max_extra_ticks", "/fill_matched/max_extra_bps"}};
+constexpr double kDefaultMaxExtraBps = 100.0;
+
+// The defaults with the user's values on top. Exactly one form of each unit pair remains.
+bool effective_config(const json& user, json& cfg, std::string& err) {
+    const auto given = [&](const char* ptr) {
+        const json::json_pointer p(ptr);
+        return user.contains(p) && !user.at(p).is_null();
+    };
+    cfg = default_config();
+    cfg.merge_patch(user);
+    for (const UnitPair& u : kUnitPairs) {
+        if (given(u.ticks) && given(u.bps)) {
+            err = std::string(u.ticks) + " and " + u.bps + " are the same setting: give one of them";
+            return false;
+        }
+        const json::json_pointer t(u.ticks);
+        if (given(u.bps) && cfg.contains(t)) cfg.at(t.parent_pointer()).erase(t.back());
+    }
+    if (given("/as/extra_half_spread_bps")) {  // the search limit has the unit of the widening
+        if (given("/fill_matched/max_extra_ticks")) {
+            err = "/as/extra_half_spread_bps needs /fill_matched/max_extra_bps, not max_extra_ticks";
+            return false;
+        }
+        if (!given("/fill_matched/max_extra_bps")) {
+            cfg["fill_matched"].erase("max_extra_ticks");
+            cfg["fill_matched"]["max_extra_bps"] = kDefaultMaxExtraBps;
+        }
+    } else if (given("/fill_matched/max_extra_bps")) {
+        err = "/fill_matched/max_extra_bps needs /as/extra_half_spread_bps";
+        return false;
+    }
+    return true;
+}
+
 struct RunCfg : DayConfig {
     std::string name, arm;
     std::uint64_t seed = 1;
+    double extra = 0;  // in ticks, or in bp if bp.extra
     FillMatchConfig fm;
 };
 
@@ -148,7 +202,20 @@ bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
         c.exec.fees.maker_bps = e.at("maker_bps").get<double>();
         c.exec.fees.taker_bps = e.at("taker_bps").get<double>();
         const json& a = j.at("as");
-        c.as.gamma = a.at("gamma").get<double>();
+        const auto in_bp = [&](const char* key) {
+            std::optional<double> v;
+            if (a.contains(key)) v = a.at(key).get<double>();
+            return v;
+        };
+        c.bp.gamma = in_bp("gamma_bp");
+        c.bp.requote = in_bp("requote_bps");
+        const std::optional<double> extra_bps = in_bp("extra_half_spread_bps");
+        c.bp.extra = extra_bps.has_value();
+        if (c.bp.gamma.value_or(0) < 0 || c.bp.requote.value_or(0) < 0 || extra_bps.value_or(0) < 0) {
+            err = "as: gamma_bp, requote_bps and extra_half_spread_bps must be >= 0";
+            return false;
+        }
+        if (!c.bp.gamma) c.as.gamma = a.at("gamma").get<double>();
         c.as.tau_s = a.at("tau_s").get<double>();
         c.as.sigma_half_life_s = a.at("sigma_half_life_s").get<double>();
         c.as.k_default = a.at("k_default").get<double>();
@@ -157,14 +224,14 @@ bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
         c.as.k_max = a.at("k_max").get<double>();
         c.as.k_min_count = a.at("k_min_count").get<std::uint64_t>();
         c.as.k_fit_max_ticks = a.at("k_fit_max_ticks").get<double>();
-        c.as.requote_ticks = a.at("requote_ticks").get<double>();
+        if (!c.bp.requote) c.as.requote_ticks = a.at("requote_ticks").get<double>();
         c.as.max_quote_age_us = a.at("max_quote_age_ms").get<Ts>() * 1000;
         c.as.order_notional = a.at("order_notional").get<double>();
         c.as.touch_cap_frac = a.at("touch_cap_frac").get<double>();
         c.as.q_max_units = a.at("q_max_units").get<double>();
         c.as.alpha = a.at("alpha").get<double>();
         c.as.beta = a.at("beta").get<double>();
-        c.as.extra_half_spread_ticks = a.at("extra_half_spread_ticks").get<double>();
+        c.extra = extra_bps ? *extra_bps : a.at("extra_half_spread_ticks").get<double>();
         if (c.as.gamma < 0 || c.as.tau_s < 0 || c.as.k_default <= 0 || c.as.sigma_half_life_s <= 0) {
             err = "as: gamma, tau_s >= 0 and k_default, sigma_half_life_s > 0 required";
             return false;
@@ -173,8 +240,8 @@ bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
         c.fm.target = f.at("target_fills").get<std::uint64_t>();
         c.fm.tolerance = f.at("tolerance").get<double>();
         c.fm.max_iter = f.at("max_iter").get<int>();
-        c.fm.max_extra = f.at("max_extra_ticks").get<double>();
-        c.fm.start_extra = c.as.extra_half_spread_ticks;
+        c.fm.max_extra = f.at(c.bp.extra ? "max_extra_bps" : "max_extra_ticks").get<double>();
+        c.fm.start_extra = c.extra;
         if (!(c.fm.tolerance >= 0 && c.fm.tolerance < 1)) {
             err = "fill_matched.tolerance must be in [0, 1)";
             return false;
@@ -232,6 +299,7 @@ std::string utc_stamp(const char* fmt) {
     return b;
 }
 
+// extra is in the unit of the config. Values that were never set come out as null.
 json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, std::size_t n_events, double extra,
                   double wall_s) {
     const auto& s = R.pf.series();
@@ -266,7 +334,15 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
           {"k_used", R.k_used},
           {"sigma_ticks_per_sqrt_s_at_start", std::sqrt(R.var_at_start)},
           {"sigma_ticks_per_sqrt_s_mean_var", R.var_n ? std::sqrt(R.var_sum / static_cast<double>(R.var_n)) : 0.0},
-          {"extra_half_spread_ticks", extra}}},
+          {"extra_half_spread_ticks", R.extra_ticks}}},
+        {"quote_settings",
+         {{"mid_start_ticks", R.started ? json(R.mid_start) : json()},
+          {"gamma_bp", rc.bp.gamma ? json(*rc.bp.gamma) : json()},
+          {"requote_bps", rc.bp.requote ? json(*rc.bp.requote) : json()},
+          {"extra_half_spread_bps", rc.bp.extra ? json(extra) : json()},
+          {"gamma", R.gamma_ticks},
+          {"requote_ticks", R.requote_ticks},
+          {"extra_half_spread_ticks", R.extra_ticks}}},
         {"sizing",
          {{"order_size_lots", R.size},
           {"order_notional_at_start", static_cast<double>(R.size) * unit * R.mid_start},
@@ -330,7 +406,8 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
     if (argc < 3) {
         std::fprintf(stderr,
                      "usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME] [--sig FILE] [--set /ptr=json]...\n"
-                     "       [--prereg FILE --selection FILE [--ablation NAME] [--rerun-reason TEXT]]\n");
+                     "       [--prereg FILE --selection FILE [--ablation NAME] [--rerun-reason TEXT]]\n"
+                     "       [--stage validation --prereg FILE [--ablation NAME] [--rerun-reason TEXT]]\n");
         return 2;
     }
     const std::string cfg_path = argv[1], evt_path = argv[2];
@@ -351,7 +428,13 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         else if (a == "--sig") sig_path = v;
         else if (a == "--prereg") rq.prereg_path = v;
         else if (a == "--selection") rq.selection_path = v;
-        else if (a == "--ablation") rq.ablation = v;
+        else if (a == "--stage") {
+            if (v != "validation") {
+                std::fprintf(stderr, "--stage takes only: validation\n");
+                return 2;
+            }
+            rq.validation = true;
+        } else if (a == "--ablation") rq.ablation = v;
         else if (a == "--rerun-reason") rerun_reason = v;
         else if (a == "--set") {
             const auto eq = v.find('=');
@@ -366,34 +449,33 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         }
     }
 
-    json cfg = default_config();
+    json cfg, user;
+    std::string err;
     {
         std::ifstream in(cfg_path);
         if (!in) {
             std::fprintf(stderr, "cannot open config %s\n", cfg_path.c_str());
             return 1;
         }
-        const json user = json::parse(in, nullptr, false, true);
-        if (user.is_discarded()) {
-            std::fprintf(stderr, "config is not valid JSON\n");
+        user = json::parse(in, nullptr, false, true);
+        if (!user.is_object()) {
+            std::fprintf(stderr, "config is not a valid JSON object\n");
             return 1;
         }
-        cfg.merge_patch(user);
     }
     for (const auto& [ptr, val] : sets) {
         json jv = json::parse(val, nullptr, false);
         if (jv.is_discarded()) jv = val;  // bare string
         try {
-            cfg[json::json_pointer(ptr)] = jv;
+            user[json::json_pointer(ptr)] = jv;
         } catch (const std::exception& ex) {
             std::fprintf(stderr, "--set %s: %s\n", ptr.c_str(), ex.what());
             return 2;
         }
     }
-    if (!name_override.empty()) cfg["name"] = name_override;
+    if (!name_override.empty()) user["name"] = name_override;
     RunCfg rc;
-    std::string err;
-    if (!parse_cfg(cfg, rc, err)) {
+    if (!effective_config(user, cfg, err) || !parse_cfg(cfg, rc, err)) {
         std::fprintf(stderr, "config error: %s\n", err.c_str());
         return 2;
     }
@@ -413,21 +495,33 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         std::fprintf(stderr, "refused: %s %u (SPEC 7.1): %s\n", sym.c_str(), hdr.date, why.c_str());
         return 5;
     };
+    SigStream sig_stream;
+    SigStream* sig = nullptr;
+    if (!sig_path.empty()) {
+        if (!load_sig_file(sig_path, rc.exec.latency.model_us, hdr.date, sym, sig_stream, err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        sig = &sig_stream;
+    }
     app::TestDayPlan plan;
     json ledger_line;
+    if (rq.validation && !test_day)
+        return refuse("stage: --stage validation is for test days; this day is tuned on without it");
     if (test_day) {
         rq.symbol = sym;
         rq.date = hdr.date;
         rq.config = cfg;
         rq.minutes = minutes;
-        rq.has_sig = !sig_path.empty();
+        if (sig) rq.sig = &sig_stream.meta();
         if (!app::check_test_day(rq, plan, err)) return refuse("not a dev day: " + err);
+        if (sig && !app::check_test_sig(plan, sig_stream.meta(), err)) return refuse(err);
         if (root.empty() || !fs::is_directory(root / ".git"))
             return refuse("repository: mmsim.exe must lie inside the main checkout, not a linked worktree");
         if (!git.known) return refuse("git: cannot read the commit or the status");
         if (git.dirty) return refuse("git: the working tree is not clean");
         ledger_line = json{{"exp_id", plan.exp_id},
-                           {"stage", "simulate"},
+                           {"stage", rq.validation ? "validation" : "simulate"},
                            {"symbol", sym},
                            {"day", hdr.date},
                            {"git_commit", git.commit},
@@ -439,11 +533,12 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
                            {"sim_index", 0},
                            {"purpose", nullptr},
                            {"extra_half_spread_ticks", nullptr},
+                           {"extra_half_spread_bps", nullptr},
                            {"arm", rc.arm},
                            {"strategy", plan.strategy},
                            {"ablation", rq.ablation},
                            {"selection", plan.selection},
-                           {"selection_sha256", plan.selection_sha256},
+                           {"selection_sha256", plan.selection_sha256.empty() ? json() : json(plan.selection_sha256)},
                            {"model_sha256", plan.model_sha256.empty() ? json() : json(plan.model_sha256)},
                            {"sig_sha256", sig_path.empty() ? json() : json(app::sha256_file(sig_path))},
                            {"config_sha256", plan.config_sha256},
@@ -480,16 +575,7 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
     std::vector<GapRange> gaps;
     find_reconnect_gaps(ev, gaps);
 
-    SigStream sig_stream;
-    SigStream* sig = nullptr;
-    if (!sig_path.empty()) {
-        if (!load_sig_file(sig_path, rc.exec.latency.model_us, hdr.date, sym, sig_stream, err)) {
-            std::fprintf(stderr, "%s\n", err.c_str());
-            return 1;
-        }
-        if (test_day && !app::check_test_sig(plan, sig_stream.meta(), err)) return refuse(err);
-        sig = &sig_stream;
-    } else if (rc.as.alpha != 0 || rc.as.beta != 0) {
+    if (!sig && (rc.as.alpha != 0 || rc.as.beta != 0)) {
         std::fprintf(stderr, "as.alpha / as.beta are non-zero but no --sig was given\n");
         return 2;
     }
@@ -511,7 +597,8 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
     // of a test day before the run, so an aborted run is counted too.
     std::vector<FillRow> fills;
     DayResult R;
-    double extra = rc.as.extra_half_spread_ticks, wall_s = 0;
+    const char* const extra_key = rc.bp.extra ? "extra_half_spread_bps" : "extra_half_spread_ticks";
+    double extra = rc.extra, wall_s = 0;
     int n_sims = 0;
     auto simulate = [&](double x, const char* purpose) {
         if (test_day) {
@@ -519,7 +606,7 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
             ledger_line["timestamp_utc"] = utc_stamp("%Y-%m-%dT%H:%M:%SZ");
             ledger_line["purpose"] = purpose;
             ledger_line["sim_index"] = n_sims;
-            ledger_line["extra_half_spread_ticks"] = x;
+            ledger_line[extra_key] = x;
             if (!app::record_ledger(ledger_path, ledger_line, err)) throw LedgerRefused{};
         }
         ++n_sims;
@@ -555,12 +642,14 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
               {"config_path", cfg_path},
               {"minutes_limit", minutes},
               {"test_day", test_day},
+              {"stage", !test_day ? "open" : rq.validation ? "validation" : "test"},
               {"simulations", n_sims},
               {"inputs",
                {{"evt", {{"path", fs::absolute(evt_path).string()}, {"bytes", fs::file_size(evt_path, ec)}, {"sha256", evt_hash}}}}}};
     if (test_day) {
         meta["prereg"] = {{"path", fs::absolute(rq.prereg_path).string()}, {"sha256", plan.prereg_sha256}};
-        meta["selection"] = {{"path", fs::absolute(rq.selection_path).string()}, {"sha256", plan.selection_sha256}};
+        if (!rq.validation)
+            meta["selection"] = {{"path", fs::absolute(rq.selection_path).string()}, {"sha256", plan.selection_sha256}};
         meta["ablation"] = rq.ablation;
         meta["exp_id"] = plan.exp_id;
         meta["rerun_reason"] = ledger_line["rerun_reason"];
@@ -612,10 +701,11 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
     }
     json summ = summary_json(rc, hdr, R, ev.size(), extra, wall_s);
     summ["run_id"] = dir.filename().string();
+    summ["stage"] = meta["stage"];
     if (is_fm) {
         json search = json::array();
         for (const FillMatchEval& e : fm.evals)
-            search.push_back({{"extra_half_spread_ticks", e.extra}, {"fills", e.fills}});
+            search.push_back({{extra_key, e.extra}, {"fills", e.fills}});
         summ["fill_matched"] = {{"matched", fm.matched()},
                                 {"status", to_string(fm.status)},
                                 {"target_fills", rc.fm.target},
@@ -642,10 +732,26 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
                 R.engine_ok ? "OK" : "FAIL", R.qmax_ok ? "OK" : "FAIL", R.decomp_ok ? "OK" : "FAIL", (unsigned long long)R.st.rej_post_only,
                 dir.string().c_str());
     if (is_fm)
-        std::printf("fill_matched: %s  target=%llu  achieved=%llu  allowed_diff=%llu  extra=%.4f ticks  simulations=%d\n",
+        std::printf("fill_matched: %s  target=%llu  achieved=%llu  allowed_diff=%llu  extra=%.4f %s  simulations=%d\n",
                     to_string(fm.status), (unsigned long long)rc.fm.target, (unsigned long long)fm.fills,
-                    (unsigned long long)fm.allowed_diff, fm.extra, n_sims);
-    if (!(R.ledger_ok && R.engine_ok && R.qmax_ok && R.decomp_ok && R.pf.position() == 0)) return 3;
+                    (unsigned long long)fm.allowed_diff, fm.extra, rc.bp.extra ? "bp" : "ticks", n_sims);
+    const bool checks_ok = R.ledger_ok && R.engine_ok && R.qmax_ok && R.decomp_ok && R.pf.position() == 0;
+    if (test_day && !rq.validation) {
+        // The test run is finished: the validation stage and fill_matched look for this line.
+        json result;
+        for (const char* k : app::kLedgerKeys) result[k] = ledger_line[k];
+        for (const char* k : {"arm", "strategy", "ablation", "selection", "selection_sha256", "model_sha256"})
+            result[k] = ledger_line[k];
+        result["stage"] = "result";
+        result["timestamp_utc"] = utc_stamp("%Y-%m-%dT%H:%M:%SZ");
+        result["fills"] = R.maker_fills;
+        result["checks_ok"] = checks_ok;
+        if (!app::append_ledger(ledger_path, result, err)) {
+            std::fprintf(stderr, "the run finished, but its result line was not written: %s\n", err.c_str());
+            return 1;
+        }
+    }
+    if (!checks_ok) return 3;
     return is_fm && !fm.matched() ? 4 : 0;
 }
 

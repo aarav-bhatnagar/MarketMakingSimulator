@@ -6,7 +6,9 @@
 // symbol or date counts as a test day: it may be simulated only when the run equals the
 // frozen pre-registration (or an ablation listed in it) plus the fold's frozen selection
 // file, from a clean git tree, and every simulation of it first appends a line to the test
-// ledger. The JSON schemas are in SPEC §7.1. Every error names the field that is wrong.
+// ledger. A test day can also be the validation day of the next fold (--stage validation):
+// then the settings must be a point of the prereg's grids, and the day's own test runs must
+// have finished before. The JSON schemas are in SPEC §7.1. Every error names the field that is wrong.
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -22,6 +24,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -127,8 +130,64 @@ inline GitState git_state(const std::filesystem::path& root) {
 // ------------------------------------------------------- pre-registration and selection
 
 // Chosen per fold on the validation day, so they come from the selection file (under /as).
-inline constexpr std::array<const char*, 5> kTunedFields{"gamma", "requote_ticks", "extra_half_spread_ticks", "alpha",
-                                                         "beta"};
+// The first three can be given in ticks or in basis points, in exactly one of the two forms.
+struct TunedField {
+    const char *name, *bp_name;
+};
+inline constexpr std::array<TunedField, 5> kTuned{{{"gamma", "gamma_bp"},
+                                                   {"requote_ticks", "requote_bps"},
+                                                   {"extra_half_spread_ticks", "extra_half_spread_bps"},
+                                                   {"alpha", nullptr},
+                                                   {"beta", nullptr}}};
+inline constexpr std::array<const char*, 8> kTunedFields{
+    "gamma", "gamma_bp", "requote_ticks", "requote_bps", "extra_half_spread_ticks", "extra_half_spread_bps",
+    "alpha", "beta"};
+
+// The grids of a prereg: {"as": [point, ...], "as_ml": [point, ...]}, where a point holds the
+// five tuned fields, as in a selection file. Same rules as mmml.prereg.check_grid_parity
+// (fixture: cpp/tests/fixtures/prereg_grids.json): the same number of distinct points for both
+// strategies, one unit throughout, both can widen, AS does not use the signal, and every
+// AS + ML point with alpha = beta = 0 is also an AS point.
+inline bool check_grids(const nlohmann::json& grids, std::string& err) {
+    using nlohmann::json;
+    const auto fail = [&](const std::string& m) {
+        err = "prereg: grids: " + m;
+        return false;
+    };
+    if (!grids.is_object() || grids.size() != 2 || !grids.contains("as") || !grids.contains("as_ml"))
+        return fail("need exactly the lists as and as_ml");
+    const json* first = nullptr;
+    for (const char* arm : {"as", "as_ml"}) {
+        const json& g = grids[arm];
+        if (!g.is_array() || g.empty()) return fail(std::string(arm) + " must be a non-empty list of points");
+        std::set<double> widths;
+        for (const json& p : g) {
+            const std::string at = std::string(arm) + " point " + p.dump();
+            if (!p.is_object() || p.size() != kTuned.size()) return fail(at + " must hold the five tuned fields");
+            for (const TunedField& f : kTuned)
+                if (p.contains(f.name) == (f.bp_name && p.contains(f.bp_name)))
+                    return fail(at + " must give " + f.name + " in exactly one form");
+            for (const json& v : p)
+                if (!v.is_number()) return fail(at + " has a value that is not a number");
+            if (!first) first = &p;
+            for (const auto& [k, v] : p.items())
+                if (!first->contains(k)) return fail("the points mix ticks and basis points");
+            widths.insert(p.contains("extra_half_spread_bps") ? p["extra_half_spread_bps"].get<double>()
+                                                              : p["extra_half_spread_ticks"].get<double>());
+            if (std::count(g.begin(), g.end(), p) != 1) return fail(std::string(arm) + " has duplicates");
+            const bool plain = p["alpha"] == 0 && p["beta"] == 0;
+            if (std::string_view(arm) == "as" && !plain) return fail("as uses the signal");
+            if (std::string_view(arm) == "as_ml" && plain &&
+                std::find(grids["as"].begin(), grids["as"].end(), p) == grids["as"].end())
+                return fail("as lacks the " + at);
+        }
+        if (widths.size() < 2) return fail(std::string(arm) + " cannot widen its quotes");
+    }
+    if (grids["as"].size() != grids["as_ml"].size())
+        return fail("unequal tuning budget: as " + std::to_string(grids["as"].size()) + ", as_ml " +
+                    std::to_string(grids["as_ml"].size()));
+    return true;
+}
 
 // What the caller wants to run on a guarded day.
 struct TestDayRequest {
@@ -136,14 +195,15 @@ struct TestDayRequest {
     std::uint32_t date = 0;
     nlohmann::json config;  // the complete effective mmsim config
     long long minutes = 0;
-    bool has_sig = false;
+    const mmsim::SigMeta* sig = nullptr;  // the loaded --sig file, if any
+    bool validation = false;              // --stage validation
     std::string prereg_path, selection_path;
     std::string ablation = "primary";
 };
 
 // What the frozen files say about it.
 struct TestDayPlan {
-    std::string prereg_sha256, selection_sha256, selection;  // selection = its name
+    std::string prereg_sha256, selection_sha256, selection;  // selection = its name; no hash in validation
     std::string strategy;                                    // "as" or "as_ml"
     std::string config_sha256, exp_id;                       // identity of the settings
     std::int64_t horizon_us = 0;                             // signal fields: as_ml only
@@ -226,6 +286,12 @@ inline std::string open_field(const nlohmann::json& c) {
     return {};
 }
 
+inline std::string sig_model_hex(const mmsim::SigMeta& m) {
+    char hex[65];
+    for (int i = 0; i < 32; ++i) std::snprintf(hex + 2 * i, 3, "%02x", static_cast<unsigned>(m.model_sha256[i]));
+    return hex;
+}
+
 // Checks a run on a guarded day against the frozen prereg and selection files (SPEC §7.1).
 inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::string& err) {
     using nlohmann::json;
@@ -261,7 +327,7 @@ inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::str
                 return fail(std::string("prereg: ") + key + " differs from primary_config" + ptr);
         }
         plan.selection = "primary";
-        json horizon = pre["horizon_us"];
+        json horizon = pre["horizon_us"], grids = pre["grids"];
         std::string source = "prereg primary_config";
         if (rq.ablation != "primary") {
             if (!pre["ablations"].contains(rq.ablation))
@@ -273,8 +339,15 @@ inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::str
             want.merge_patch(patch);
             plan.selection = ab.value("selection", std::string("primary"));
             horizon = ab.value("horizon_us", horizon);
+            if (ab.contains("grids")) {
+                if (plan.selection == "primary")
+                    return fail("prereg: ablation " + rq.ablation + " has its own grids, so it needs its own selection");
+                grids = ab["grids"];
+            }
             source = "prereg ablation " + rq.ablation;
         }
+
+        if (!check_grids(grids, err)) return false;
 
         // Every field that is not tuned must equal the prereg; unknown fields are refused.
         json run = rq.config;
@@ -283,46 +356,70 @@ inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::str
         run.erase("arm");
         json tuned = json::object();
         for (const char* f : kTunedFields) {
-            tuned[f] = run.at("as").at(f);
+            if (!run.at("as").contains(f)) continue;
+            tuned[f] = run["as"][f];
             run["as"].erase(f);
         }
         run.at("fill_matched").erase("target_fills");
         std::string diff = json_diff(run, want, source);
         if (!diff.empty()) return fail(diff);
 
-        // The tuned fields must equal the fold's selection.
-        if (rq.has_sig && arm != "as") return fail("sig: arm " + arm + " takes no signal on a test day");
-        plan.strategy = rq.has_sig ? "as_ml" : "as";
-        if (!load_frozen_json("selection", rq.selection_path, "mmsim-selection-1", sel, plan.selection_sha256, err))
-            return false;
-        std::uint32_t val_day = 0;  // d_{i-1}: the newest dev or test day before this one
-        for (const std::uint32_t d : kDevDays)
-            if (d < rq.date) val_day = std::max(val_day, d);
-        for (const json& d : days)
-            if (d.get<std::uint32_t>() < rq.date) val_day = std::max(val_day, d.get<std::uint32_t>());
-        const json id{{"selection", plan.selection},
-                      {"symbol", rq.symbol},
-                      {"test_day", rq.date},
-                      {"val_day", val_day},
-                      {"prereg_sha256", plan.prereg_sha256}};
-        for (const auto& [k, v] : id.items())
-            if (!sel.contains(k) || sel[k] != v)
-                return fail("selection: " + k + " is " + (sel.contains(k) ? sel[k].dump() : "missing") + ", need " +
-                            v.dump());
-        const json chosen = sel.at("strategies").at(plan.strategy);
-        diff = json_diff(tuned, chosen, "selection " + plan.strategy, "/as");
-        if (!diff.empty()) return fail(diff);
-        if (plan.strategy == "as" && (tuned["alpha"] != 0 || tuned["beta"] != 0))
-            return fail("selection: strategies/as must have alpha = beta = 0");
-        if (plan.strategy == "as_ml") {
-            const json& sg = sel.at("signal");
-            plan.horizon_us = sg.at("horizon_us").get<std::int64_t>();
-            plan.model_id = sg.at("model_id").get<std::string>();
-            plan.model_sha256 = sg.at("model_sha256").get<std::string>();
-            if (horizon != plan.horizon_us)
-                return fail("selection: signal/horizon_us is " + std::to_string(plan.horizon_us) + ", prereg has " +
-                            horizon.dump());
-            if (plan.model_id.empty()) return fail("selection: signal/model_id is empty");
+        if (rq.sig && arm != "as") return fail("sig: arm " + arm + " takes no signal on a test day");
+        plan.strategy = rq.sig ? "as_ml" : "as";
+        const auto on_grid = [&](const std::string& strategy, const json& point) {
+            return grids.contains(strategy) &&
+                   std::find(grids[strategy].begin(), grids[strategy].end(), point) != grids[strategy].end();
+        };
+        json chosen;
+        if (rq.validation) {
+            // Tuning: any grid point of the strategy, on a day that a later fold validates on.
+            if (arm != "as") return fail("arm: " + arm + " is not tuned; the validation stage runs arm as");
+            if (!rq.selection_path.empty()) return fail("selection: the validation stage takes no --selection");
+            if (std::none_of(days.begin(), days.end(),
+                             [&](const json& d) { return d.get<std::uint32_t>() > rq.date; }))
+                return fail("stage: no later test day is tuned on " + std::to_string(rq.date));
+            if (!on_grid(plan.strategy, tuned))
+                return fail("/as: " + tuned.dump() + " is not a point of the prereg grids for " + plan.strategy);
+            chosen = tuned;
+            if (rq.sig) {  // no selection names the model yet, so the ledger records it
+                plan.horizon_us = horizon.get<std::int64_t>();
+                plan.model_id = rq.sig->model_id;
+                plan.model_sha256 = sig_model_hex(*rq.sig);
+            }
+        } else {
+            // The tuned fields must equal the fold's selection, which must be on the grids.
+            if (!load_frozen_json("selection", rq.selection_path, "mmsim-selection-1", sel, plan.selection_sha256, err))
+                return false;
+            std::uint32_t val_day = 0;  // d_{i-1}: the newest dev or test day before this one
+            for (const std::uint32_t d : kDevDays)
+                if (d < rq.date) val_day = std::max(val_day, d);
+            for (const json& d : days)
+                if (d.get<std::uint32_t>() < rq.date) val_day = std::max(val_day, d.get<std::uint32_t>());
+            const json id{{"selection", plan.selection},
+                          {"symbol", rq.symbol},
+                          {"test_day", rq.date},
+                          {"val_day", val_day},
+                          {"prereg_sha256", plan.prereg_sha256}};
+            for (const auto& [k, v] : id.items())
+                if (!sel.contains(k) || sel[k] != v)
+                    return fail("selection: " + k + " is " + (sel.contains(k) ? sel[k].dump() : "missing") + ", need " +
+                                v.dump());
+            chosen = sel.at("strategies").at(plan.strategy);
+            for (const auto& [name, point] : sel["strategies"].items())
+                if (!on_grid(name, point))
+                    return fail("selection: strategies/" + name + " " + point.dump() + " is not in the prereg grids");
+            diff = json_diff(tuned, chosen, "selection " + plan.strategy, "/as");
+            if (!diff.empty()) return fail(diff);
+            if (plan.strategy == "as_ml") {
+                const json& sg = sel.at("signal");
+                plan.horizon_us = sg.at("horizon_us").get<std::int64_t>();
+                plan.model_id = sg.at("model_id").get<std::string>();
+                plan.model_sha256 = sg.at("model_sha256").get<std::string>();
+                if (horizon != plan.horizon_us)
+                    return fail("selection: signal/horizon_us is " + std::to_string(plan.horizon_us) + ", prereg has " +
+                                horizon.dump());
+                if (plan.model_id.empty()) return fail("selection: signal/model_id is empty");
+            }
         }
 
         // Identity of the experiment: the settings only. The run name, the fill target and
@@ -343,16 +440,15 @@ inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::str
 
 // The .sig of a test day must be the one the selection was made for.
 inline bool check_test_sig(const TestDayPlan& plan, const mmsim::SigMeta& m, std::string& err) {
-    char hex[65];
-    for (int i = 0; i < 32; ++i) std::snprintf(hex + 2 * i, 3, "%02x", static_cast<unsigned>(m.model_sha256[i]));
+    const std::string hex = sig_model_hex(m);
     if (m.version != 2)
         err = "sig: version is " + std::to_string(m.version) + ", need 2";
     else if (m.horizon_us != plan.horizon_us)
-        err = "sig: horizon_us is " + std::to_string(m.horizon_us) + ", selection has " + std::to_string(plan.horizon_us);
+        err = "sig: horizon_us is " + std::to_string(m.horizon_us) + ", need " + std::to_string(plan.horizon_us);
     else if (plan.model_id != m.model_id)
         err = "sig: model_id is \"" + std::string(m.model_id) + "\", selection has \"" + plan.model_id + "\"";
     else if (plan.model_sha256 != hex)
-        err = "sig: model_sha256 is " + std::string(hex) + ", selection has " + plan.model_sha256;
+        err = "sig: model_sha256 is " + hex + ", selection has " + plan.model_sha256;
     else
         return true;
     return false;
@@ -406,17 +502,31 @@ private:
 // stage, symbol, day) was used before, or its selection file changed, it needs a
 // rerun_reason. Lines with sim_index > 0 continue an experiment and are not uses.
 // n_previous gets the number of earlier uses.
+//
+// Two more rules read the "result" lines, which mmsim adds when a test run has finished:
+// - stage "validation": the day's test runs with passed checks must be there for both primary
+//   strategies (as, as_ml) and for this line's own ablation and strategy. A day can therefore
+//   not be tuned on before it is tested. For the same reason the selection of a day cannot
+//   change any more once the day has validation lines. TestLedger.check has the first rule too.
+// - arm fill_matched: the target must be the fill count of the latest finished AS + ML run
+//   of the day with the same ablation and selection file.
 inline bool check_ledger(const std::string& path, const nlohmann::json& line, int& n_previous, std::string& err) {
     using nlohmann::json;
     n_previous = 0;
+    const bool validation = line.at("stage") == "validation";
+    const bool fill_matched = line.at("stage") == "simulate" && line.value("arm", "") == "fill_matched";
+    std::set<std::pair<std::string, std::string>> untested;  // (ablation, strategy)
+    if (validation)
+        untested = {{"primary", "as"}, {"primary", "as_ml"}, {line.at("ablation").get<std::string>(), line.at("strategy").get<std::string>()}};
+    json ml_fills;
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) return true;
+    const bool exists = std::filesystem::exists(path, ec);
     std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    if (exists && !in) {
         err = "cannot read the test ledger " + path;
         return false;
     }
-    bool selection_changed = false;
+    bool selection_changed = false, tuned_on = false;
     std::string text;
     for (int n = 1; std::getline(in, text); ++n) {
         if (is_blank(text)) continue;
@@ -436,6 +546,16 @@ inline bool check_ledger(const std::string& path, const nlohmann::json& line, in
                   e["prereg_sha256"].dump();
             return false;
         }
+        if (e["symbol"] == line.at("symbol") && e["day"] == line.at("day")) {
+            tuned_on = tuned_on || e["stage"] == "validation";
+            if (e["stage"] == "result" && e.value("arm", "") == "as" && e.value("checks_ok", false)) {
+                untested.erase({e.value("ablation", ""), e.value("strategy", "")});
+                if (fill_matched && e.value("strategy", "") == "as_ml" &&
+                    e.value("ablation", json()) == line.at("ablation") &&
+                    e.value("selection_sha256", json()) == line.at("selection_sha256"))
+                    ml_fills = e.at("fills");
+            }
+        }
         if (e["stage"] != line.at("stage") || e["symbol"] != line.at("symbol") || e["day"] != line.at("day")) continue;
         if (e.contains("sim_index") && e["sim_index"] != 0) continue;
         if (e["exp_id"] == line.at("exp_id")) ++n_previous;
@@ -443,15 +563,55 @@ inline bool check_ledger(const std::string& path, const nlohmann::json& line, in
             e.value("selection_sha256", json()) != line.value("selection_sha256", json()))
             selection_changed = true;
     }
+    const std::string what = line.at("symbol").get<std::string>() + " " + line.at("day").dump();
     const json& why = line.at("rerun_reason");
-    if (n_previous == 0 && !selection_changed) return true;
-    if (why.is_string() && !is_blank(why.get<std::string>())) return true;
-    if (n_previous > 0)
-        err = line.at("symbol").get<std::string>() + " " + line.at("day").dump() + " was already run " +
-              std::to_string(n_previous) + "x with this configuration (" + line.at("exp_id").get<std::string>() +
-              "); a repeat needs --rerun-reason";
-    else
+    const bool reason = why.is_string() && !is_blank(why.get<std::string>());
+    if (selection_changed && tuned_on) {
+        err = "selection_sha256: the selection file changed after " + what + " was used for tuning";
+        return false;
+    }
+    if (n_previous > 0 && !reason) {
+        err = what + " was already run " + std::to_string(n_previous) + "x with this configuration (" +
+              line.at("exp_id").get<std::string>() + "); a repeat needs --rerun-reason";
+        return false;
+    }
+    if (selection_changed && !reason) {
         err = "selection_sha256: the selection file changed since an earlier run of this day; that needs --rerun-reason";
+        return false;
+    }
+    if (!untested.empty()) {
+        err = "stage: " + what + " cannot be tuned on before it is tested; the ledger has no finished test run of";
+        for (const auto& [ablation, strategy] : untested) err += " " + ablation + "/" + strategy;
+        return false;
+    }
+    if (fill_matched) {
+        const json target = line.at("config").at("fill_matched").at("target_fills");
+        if (ml_fills.is_null())
+            err = "/fill_matched/target_fills: the ledger has no finished AS+ML run of " + what + " to match";
+        else if (target != ml_fills)
+            err = "/fill_matched/target_fills: run has " + target.dump() + ", the AS+ML run of the day had " +
+                  ml_fills.dump() + " fills";
+        else
+            return true;
+        return false;
+    }
+    return true;
+}
+
+// Appends a line; the caller holds the lock.
+inline bool append_locked(const std::string& path, const nlohmann::json& line, std::string& err) {
+    std::ofstream o(path, std::ios::binary | std::ios::app);
+    if (o) o << line.dump() + "\n" << std::flush;
+    if (o) return true;
+    err = "cannot append to the test ledger " + path;
+    return false;
+}
+
+// Appends a "result" line. It reports on a use that is already in the ledger.
+inline bool append_ledger(const std::string& path, const nlohmann::json& line, std::string& err) {
+    const LedgerLock lock(path);
+    if (lock.held()) return append_locked(path, line, err);
+    err = "cannot take the ledger lock " + path + ".lock";
     return false;
 }
 
@@ -473,13 +633,7 @@ inline bool record_ledger(const std::string& path, nlohmann::json& line, std::st
         if (!check_ledger(path, line, n, err)) return false;
         line["n_previous"] = n;
     }
-    std::ofstream o(path, std::ios::binary | std::ios::app);
-    if (o) o << line.dump() + "\n" << std::flush;
-    if (!o) {
-        err = "cannot append to the test ledger " + path;
-        return false;
-    }
-    return true;
+    return append_locked(path, line, err);
 }
 
 }  // namespace app

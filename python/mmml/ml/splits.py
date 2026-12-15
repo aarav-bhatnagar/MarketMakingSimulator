@@ -54,6 +54,19 @@ class TestDayReused(RuntimeError):
     __test__ = False
 
 
+class NotTestedYet(RuntimeError):
+    """A day cannot be tuned on before its test runs have finished."""
+
+
+# d1-d4 of the study (kDevDays in cpp/apps/day_guard.hpp).
+DEV_SYMBOLS = ("BTCUSDT", "ETHUSDT")
+DEV_DATES = (20241201, 20250101, 20250201, 20250301)
+
+
+def is_dev_day(symbol: str, day: int) -> bool:
+    return symbol in DEV_SYMBOLS and int(day) in DEV_DATES
+
+
 class PreregChanged(RuntimeError):
     """The ledger holds lines written under another pre-registration file."""
 
@@ -75,7 +88,12 @@ class TestLedger:
     is given (the repeat is then logged with that reason), and ``PreregChanged`` if an earlier
     line has another ``prereg_sha256``. ``stage`` is ``signal`` for this package (predictions
     and IC on the test day) and ``simulate`` for mmsim. Lines with ``sim_index`` > 0 are later
-    steps of one fill_matched search, so they are not uses of their own.
+    steps of one fill_matched search, so they are not uses of their own. ``result`` lines
+    say that a test run of mmsim has finished.
+
+    ``validation`` lines are tuning runs on a test day that is the validation day of a later
+    fold. ``check`` raises ``NotTestedYet`` for them unless the day has finished test runs of
+    both primary strategies, and of the line's own ablation and strategy.
 
     Check-and-append runs under an exclusive lock file so two processes cannot both pass
     the check. Lines are never rewritten or deleted.
@@ -103,8 +121,9 @@ class TestLedger:
                 (exp_id, stage, symbol, int(day)) and e.get("sim_index", 0) == 0]
 
     def check(self, exp_id: str, symbol: str, day: int, stage: str = "signal", rerun_reason: str | None = None,
-              prereg_sha256: str | None = None):
-        for e in self.entries():
+              prereg_sha256: str | None = None, strategy: str = "as", ablation: str = "primary"):
+        entries = self.entries()
+        for e in entries:
             if e["prereg_sha256"] != prereg_sha256:
                 raise PreregChanged(f"prereg_sha256: this run has {prereg_sha256}, but {self.path} holds a line with "
                                     f"{e['prereg_sha256']} (run {e['run_id']}); the pre-registration is frozen")
@@ -114,6 +133,14 @@ class TestLedger:
                 f"test day {symbol} {day} was already evaluated {len(prev)}x for experiment {exp_id!r} "
                 f"(stage {stage}, ledger {self.path}); a test day is touched once - use a new exp_id, or pass "
                 f"an explicit rerun reason (it is logged)")
+        if stage == "validation":
+            tested = {(e.get("ablation"), e.get("strategy")) for e in entries
+                      if (e["stage"], e["symbol"], int(e["day"]), e.get("arm")) == ("result", symbol, int(day), "as")
+                      and e.get("checks_ok") is True}
+            missing = {("primary", "as"), ("primary", "as_ml"), (ablation, strategy)} - tested
+            if missing:
+                raise NotTestedYet(f"{symbol} {day} cannot be tuned on before it is tested; {self.path} has no "
+                                   f"finished test run of {', '.join('/'.join(m) for m in sorted(missing))}")
         return prev
 
     def record(self, exp_id: str, symbol: str, day: int, *, stage: str = "signal", git_commit: str | None = None,
@@ -124,7 +151,8 @@ class TestLedger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = self._acquire()
         try:
-            prev = self.check(exp_id, symbol, day, stage, rerun_reason, prereg_sha256)
+            prev = self.check(exp_id, symbol, day, stage, rerun_reason, prereg_sha256,
+                              extra.get("strategy", "as"), extra.get("ablation", "primary"))
             rec = {"exp_id": exp_id, "stage": stage, "symbol": symbol, "day": int(day), "git_commit": git_commit,
                    "prereg_sha256": prereg_sha256, "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                    "run_id": run_id, "rerun_reason": rerun_reason, "n_previous": len(prev), **extra}
@@ -146,3 +174,18 @@ class TestLedger:
                 if time.monotonic() - t0 > timeout_s:
                     raise TimeoutError(f"ledger lock {self.lock} held for > {timeout_s}s (stale? delete it)")
                 time.sleep(0.05)
+
+
+class DevLedger(TestLedger):
+    """``results/dev_ledger.jsonl``: the same line format and repeat rule, for dev days only.
+
+    Development comes before the pre-registration and is not bound by it, so ``prereg_sha256``
+    is null in every line, also when ``configs/prereg.json`` exists.
+    """
+
+    def check(self, exp_id, symbol, day, stage="signal", rerun_reason=None, prereg_sha256=None, *args):
+        if not is_dev_day(symbol, day):
+            raise ValueError(f"{symbol} {day} is not a dev day, so it cannot go into the dev ledger {self.path}")
+        if prereg_sha256 is not None:
+            raise ValueError("the dev ledger takes no prereg_sha256")
+        return super().check(exp_id, symbol, day, stage, rerun_reason, None, *args)

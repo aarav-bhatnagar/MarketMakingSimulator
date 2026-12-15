@@ -29,6 +29,12 @@ std::string read_text(const fs::path& p) {
 }
 void write_text(const fs::path& p, const std::string& s) { std::ofstream(p, std::ios::binary) << s; }
 
+// A tuned point of the made-up grids, in ticks or (bp) with the same numbers read as bp.
+json point(double gamma, double extra, double alpha, bool bp) {
+    if (bp) return {{"gamma_bp", gamma}, {"requote_bps", 0}, {"extra_half_spread_bps", extra}, {"alpha", alpha}, {"beta", 0}};
+    return {{"gamma", gamma}, {"requote_ticks", 1}, {"extra_half_spread_ticks", extra}, {"alpha", alpha}, {"beta", 0}};
+}
+
 std::vector<Event> about_three_minutes() {
     SynthConfig s;
     s.n_events = 40'000;
@@ -56,7 +62,8 @@ struct Repo {
     json cfg, prereg, selection;
     std::string cfg_path, evt, prereg_path, sel_path, sig;
 
-    Repo() {
+    // bp: the config, grids and selection give the tuned fields in basis points.
+    explicit Repo(bool bp = false) {
         std::error_code ec;
         fs::remove_all(root, ec);
         for (const char* d : {"configs", "results", "data"}) fs::create_directories(root / d);
@@ -68,7 +75,13 @@ struct Repo {
 
         cfg = default_config();
         cfg["warmup_min"] = 1;
-        cfg["as"]["gamma"] = 0.002;
+        for (const char* f : app::kTunedFields) cfg["as"].erase(f);
+        if (bp) {
+            cfg["fill_matched"].erase("max_extra_ticks");
+            cfg["fill_matched"]["max_extra_bps"] = 50;
+        }
+        const json as = point(0.002, 0, 0, bp), ml = point(0.002, 1, 0.5, bp);
+        cfg["as"].update(as);
         cfg["as"]["order_notional"] = 100;
         json fixed = cfg;
         fixed.erase("name");
@@ -80,7 +93,9 @@ struct Repo {
                       {"note", "FAKE example for unit tests, not a pre-registration"},
                       {"test_days", {{"TEST", {kTestDate, 20250501}}}},
                       {"primary_config", fixed},
-                      {"grids", {{"gamma", {0.001, 0.002}}}},
+                      {"grids",
+                       {{"as", {as, point(0.001, 0, 0, bp), point(0.002, 1, 0, bp)}},
+                        {"as_ml", {ml, point(0.002, 0, 0.5, bp), point(0.002, 1, 0, bp)}}}},
                       {"horizon_us", 1'000'000},
                       {"model_latency_us", 1000},
                       {"order_notional", 100},
@@ -91,9 +106,6 @@ struct Repo {
         write_text(root / ".gitignore", "data/\nresults/*\n!results/test_ledger.jsonl\n");
         write_text(cfg_path, cfg.dump(2));
         write_text(prereg_path, prereg.dump(2));
-        const json as{{"gamma", 0.002}, {"requote_ticks", 1}, {"extra_half_spread_ticks", 0}, {"alpha", 0}, {"beta", 0}};
-        json ml = as;
-        ml["alpha"] = 0.5;
         selection = json{{"schema", "mmsim-selection-1"},
                          {"frozen", true},
                          {"selection", "primary"},
@@ -202,6 +214,18 @@ struct Repo {
         return o;
     }
     Outcome run_with(std::vector<std::string> extra) const { return run(args(std::move(extra))); }
+    // The AS + ML arm of the selection (the config holds the AS arm).
+    [[nodiscard]] std::vector<std::string> ml(std::vector<std::string> extra = {}) const {
+        const char* x = cfg["as"].contains("gamma_bp") ? "/as/extra_half_spread_bps=1" : "/as/extra_half_spread_ticks=1";
+        extra.insert(extra.begin(), {"--set", "/as/alpha=0.5", "--set", x, "--sig", sig});
+        return extra;
+    }
+    // A validation run: no --selection.
+    Outcome tune(std::vector<std::string> extra) const {
+        extra.insert(extra.begin(), {"mmsim", cfg_path, evt, "--out", (root / "results/runs").string(), "--prereg",
+                                     prereg_path, "--stage", "validation"});
+        return run(extra);
+    }
 
     [[nodiscard]] fs::path ledger_path() const { return root / "results/test_ledger.jsonl"; }
     [[nodiscard]] std::vector<json> ledger() const {
@@ -294,17 +318,18 @@ TEST_CASE("mmsim main: a test day that differs from the frozen files is refused,
     CHECK_REFUSED(r.run_with({"--selection", r.variant("s.json", j)}), "'as' not found");
 
     // The signal.
-    const std::string alpha = "/as/alpha=0.5", bad_sig = (r.root / "data/bad.sig").string();
+    const std::string alpha = "/as/alpha=0.5", wide = "/as/extra_half_spread_ticks=1",
+                      bad_sig = (r.root / "data/bad.sig").string();
     CHECK_REFUSED(r.run_with({"--set", alpha}), "/as/alpha");
     CHECK_REFUSED(r.run_with({"--sig", r.sig}), "/as/alpha");
     r.write_sig(bad_sig, 1, 0, "", 0);
-    CHECK_REFUSED(r.run_with({"--set", alpha, "--sig", bad_sig}), "sig: version");
+    CHECK_REFUSED(r.run_with({"--set", alpha, "--set", wide, "--sig", bad_sig}), "sig: version");
     r.write_sig(bad_sig, 2, 5'000'000, "FAKE_MODEL", 0x01);
-    CHECK_REFUSED(r.run_with({"--set", alpha, "--sig", bad_sig}), "sig: horizon_us");
+    CHECK_REFUSED(r.run_with({"--set", alpha, "--set", wide, "--sig", bad_sig}), "sig: horizon_us");
     r.write_sig(bad_sig, 2, 1'000'000, "OTHER_MODEL", 0x01);
-    CHECK_REFUSED(r.run_with({"--set", alpha, "--sig", bad_sig}), "sig: model_id");
+    CHECK_REFUSED(r.run_with({"--set", alpha, "--set", wide, "--sig", bad_sig}), "sig: model_id");
     r.write_sig(bad_sig, 2, 1'000'000, "FAKE_MODEL", 0x02);
-    CHECK_REFUSED(r.run_with({"--set", alpha, "--sig", bad_sig}), "sig: model_sha256");
+    CHECK_REFUSED(r.run_with({"--set", alpha, "--set", wide, "--sig", bad_sig}), "sig: model_sha256");
 
     // The git tree.
     write_text(r.root / "stray.txt", "x");
@@ -323,8 +348,8 @@ TEST_CASE("mmsim main: ledger line, repeats and rerun reasons") {
     const Outcome first = r.run_with({});
     INFO(first.err);
     REQUIRE(first.code == 0);
-    REQUIRE(r.ledger().size() == 1);  // in the repository, although the cwd is elsewhere
-    const json l = r.ledger()[0];
+    REQUIRE(r.ledger().size() == 2);  // in the repository, although the cwd is elsewhere
+    const json l = r.ledger()[0], done = r.ledger()[1];
     json fixture;  // the line shared with python/tests/test_ml_splits.py
     {
         std::ifstream in("cpp/tests/fixtures/test_ledger.jsonl");
@@ -332,6 +357,16 @@ TEST_CASE("mmsim main: ledger line, repeats and rerun reasons") {
             if (const json e = json::parse(s); e["stage"] == "simulate") fixture = e;
     }
     CHECK(keys_of(l) == keys_of(fixture));
+    {
+        std::ifstream in("cpp/tests/fixtures/validation_ledger.jsonl");
+        std::string s;
+        std::getline(in, s);
+        CHECK(keys_of(done) == keys_of(json::parse(s)));
+    }
+    CHECK(done["stage"] == "result");
+    for (const char* k : {"exp_id", "run_id", "day", "symbol", "prereg_sha256", "strategy"}) CHECK(done[k] == l[k]);
+    CHECK(done["fills"] == r.output(l, "summary.json")["fills"]);
+    CHECK(done["checks_ok"] == true);
     CHECK(l["stage"] == "simulate");
     CHECK(l["symbol"] == "TEST");
     CHECK(l["day"] == kTestDate);
@@ -347,13 +382,13 @@ TEST_CASE("mmsim main: ledger line, repeats and rerun reasons") {
     CHECK_REFUSED(r.run_with({}), "--rerun-reason");
     CHECK_REFUSED(r.run_with({"--name", "other", "--set", "/seed=1.0"}), "--rerun-reason");
     CHECK_REFUSED(r.run_with({"--rerun-reason", "  "}), "--rerun-reason");
-    CHECK(r.ledger().size() == 1);
+    CHECK(r.ledger().size() == 2);
     CHECK(r.n_run_dirs() == 1);
     REQUIRE(r.run_with({"--rerun-reason", "unit test"}).code == 0);
-    REQUIRE(r.ledger().size() == 2);
-    CHECK(r.ledger()[1]["rerun_reason"] == "unit test");
-    CHECK(r.ledger()[1]["n_previous"] == 1);
-    CHECK(r.ledger()[1]["exp_id"] == l["exp_id"]);
+    REQUIRE(r.ledger().size() == 4);
+    CHECK(r.ledger()[2]["rerun_reason"] == "unit test");
+    CHECK(r.ledger()[2]["n_previous"] == 1);
+    CHECK(r.ledger()[2]["exp_id"] == l["exp_id"]);
 
     // A changed selection file needs a reason even though its parameters are new.
     json j = r.selection;
@@ -370,15 +405,22 @@ TEST_CASE("mmsim main: ledger line, repeats and rerun reasons") {
 
     // A held lock or a damaged ledger stops the run.
     write_text(r.ledger_path(), read_text(r.ledger_path()) + "{\"exp_id\":1}\n");
-    CHECK_REFUSED(r.run_with({"--rerun-reason", "x"}), "line 3: missing stage");
+    CHECK_REFUSED(r.run_with({"--rerun-reason", "x"}), "line 5: missing stage");
 }
 
 TEST_CASE("mmsim main: signal, ablation and fill-matched arms are separate experiments") {
     const Repo r;
-    REQUIRE(r.run_with({"--set", "/as/alpha=0.5", "--sig", r.sig}).code == 0);
+    const std::string fm_arm = "/arm=fill_matched";
+    CHECK_REFUSED(r.run_with({"--set", fm_arm, "--set", "/fill_matched/target_fills=5"}), "no finished AS+ML run");
+    REQUIRE(r.run_with(r.ml()).code == 0);
     REQUIRE(r.run_with({"--ablation", "slow", "--set", "/exec/entry_latency_us=50000"}).code == 0);
     REQUIRE(r.run_with({"--set", "/arm=flat"}).code == 0);
-    std::vector<json> l = r.ledger();
+    const auto uses = [&] {
+        std::vector<json> v = r.ledger();
+        std::erase_if(v, [](const json& e) { return e["stage"] == "result"; });
+        return v;
+    };
+    std::vector<json> l = uses();
     REQUIRE(l.size() == 3);
     CHECK(l[0]["strategy"] == "as_ml");
     CHECK(l[0]["model_sha256"] == kModelSha);
@@ -390,11 +432,13 @@ TEST_CASE("mmsim main: signal, ablation and fill-matched arms are separate exper
     // fill_matched: several simulations, one experiment.
     const auto fills = r.output(l[0], "summary.json")["fills"].get<std::uint64_t>();
     REQUIRE(fills > 10);
-    const std::string target = "/fill_matched/target_fills=" + std::to_string(fills / 2);
-    const Outcome fm = r.run_with({"--set", "/arm=fill_matched", "--set", target});
+    const std::string target = "/fill_matched/target_fills=";
+    CHECK_REFUSED(r.run_with({"--set", fm_arm, "--set", target + std::to_string(fills + 1)}),
+                  "/fill_matched/target_fills: run has " + std::to_string(fills + 1));
+    const Outcome fm = r.run_with({"--set", fm_arm, "--set", target + std::to_string(fills)});
     INFO(fm.err);
     CHECK((fm.code == 0 || fm.code == 4));
-    l = r.ledger();
+    l = uses();
     REQUIRE(l.size() > 4);
     for (std::size_t i = 3; i < l.size(); ++i) {
         CHECK(l[i]["run_id"] == l[3]["run_id"]);
@@ -406,7 +450,164 @@ TEST_CASE("mmsim main: signal, ablation and fill-matched arms are separate exper
     // Another target is still the same experiment.
     CHECK_REFUSED(r.run_with({"--set", "/arm=fill_matched", "--set", "/fill_matched/target_fills=7"}),
                   "already run 1x");
-    CHECK(r.ledger().size() == l.size());
+    CHECK(uses().size() == l.size());
+}
+
+TEST_CASE("mmsim main: a selection must lie on valid grids") {
+    const Repo r;
+    // Off the grid, also for the arm that is not being run.
+    for (const char* s : {"as", "as_ml"}) {
+        json j = r.selection;
+        j["strategies"][s]["gamma"] = 0.0015;
+        CHECK_REFUSED(r.run_with({"--selection", r.variant("s.json", j), "--set", "/as/gamma=0.0015"}),
+                      std::string("strategies/") + s);
+    }
+    json p = r.prereg;
+    p["grids"]["as"].erase(1);
+    CHECK_REFUSED(r.run_with({"--prereg", r.variant("p.json", p)}), "unequal tuning budget: as 2, as_ml 3");
+    p["grids"] = {{"gamma", {0.001, 0.002}}};
+    CHECK_REFUSED(r.run_with({"--prereg", r.variant("p.json", p)}), "prereg: grids");
+    p = r.prereg;
+    p["ablations"]["own"] = {{"grids", p["grids"]}};
+    CHECK_REFUSED(r.run_with({"--prereg", r.variant("p.json", p), "--ablation", "own"}), "needs its own selection");
+    CHECK_FALSE(fs::exists(r.ledger_path()));
+    CHECK(r.n_run_dirs() == 0);
+}
+
+TEST_CASE("mmsim main: the validation stage, with settings in basis points") {
+    const Repo r(true);
+    const std::string gamma1 = "/as/gamma_bp=0.001";
+    // Never tuned on before it is tested: no run, one arm, an unfinished run.
+    CHECK_REFUSED(r.tune({}), "cannot be tuned on before it is tested");
+    REQUIRE(r.run_with({}).code == 0);
+    CHECK_REFUSED(r.tune({}), "no finished test run of primary/as_ml");
+    CHECK_REFUSED(r.tune({"--rerun-reason", "x"}), "no finished test run of primary/as_ml");
+    REQUIRE(r.run_with(r.ml()).code == 0);
+    const std::string full = read_text(r.ledger_path());
+    const std::size_t last = full.rfind('\n', full.size() - 2) + 1;
+    write_text(r.ledger_path(), full.substr(0, last));  // as if the AS + ML run had crashed
+    CHECK_REFUSED(r.tune({}), "no finished test run of primary/as_ml");
+    write_text(r.ledger_path(), full);
+
+    // Tested: grid points of either arm may run, each logged with its stage.
+    const Outcome ok = r.tune({"--set", gamma1});
+    INFO(ok.err);
+    REQUIRE(ok.code == 0);
+    REQUIRE(r.tune(r.ml()).code == 0);
+    std::vector<json> l = r.ledger();
+    REQUIRE(l.size() == 6);
+    for (const std::size_t i : {std::size_t{4}, std::size_t{5}}) {
+        CHECK(l[i]["stage"] == "validation");
+        CHECK(l[i]["selection_sha256"].is_null());
+        CHECK(l[i]["extra_half_spread_ticks"].is_null());
+        CHECK(l[i]["extra_half_spread_bps"] == (i == 4 ? 0 : 1));
+        CHECK(keys_of(l[i]) == keys_of(l[0]));
+        CHECK(r.output(l[i], "meta.json")["stage"] == "validation");
+        CHECK(r.output(l[i], "summary.json")["stage"] == "validation");
+    }
+    CHECK(l[5]["strategy"] == "as_ml");
+    CHECK(l[5]["model_sha256"] == kModelSha);
+    CHECK(r.output(l[0], "meta.json")["stage"] == "test");
+
+    // Everything else is refused.
+    CHECK_REFUSED(r.tune({"--set", gamma1}), "already run 1x");
+    CHECK_REFUSED(r.tune({"--set", "/as/gamma_bp=0.003"}), "not a point of the prereg grids for as");
+    CHECK_REFUSED(r.tune({"--sig", r.sig}), "not a point of the prereg grids for as_ml");
+    CHECK_REFUSED(r.tune({"--set", "/as/alpha=0.5", "--set", "/as/extra_half_spread_bps=1"}), "grids for as");
+    CHECK_REFUSED(r.tune({"--selection", r.sel_path}), "takes no --selection");
+    CHECK_REFUSED(r.tune({"--set", "/arm=flat"}), "arm: flat is not tuned");
+    CHECK_REFUSED(r.tune({"--set", "/exec/maker_bps=0"}), "/exec/maker_bps");
+    CHECK_REFUSED(r.tune({"--minutes", "2"}), "minutes");
+    CHECK_REFUSED(r.tune({"--ablation", "slow", "--set", "/exec/entry_latency_us=50000"}), "slow/as");
+    const std::string bad_sig = (r.root / "data/bad.sig").string();
+    r.write_sig(bad_sig, 2, 5'000'000, "FAKE_MODEL", 0x01);
+    CHECK_REFUSED(r.tune(r.ml({"--sig", bad_sig})), "sig: horizon_us");
+    CHECK_REFUSED(r.run({"mmsim", r.cfg_path, r.evt, "--stage", "validation"}), "no --prereg");
+    json p = r.prereg;
+    p["frozen"] = false;
+    CHECK_REFUSED(r.tune({"--prereg", r.variant("p.json", p)}), "prereg: frozen");
+    p = r.prereg;
+    p["test_days"]["TEST"] = {kTestDate};
+    CHECK_REFUSED(r.tune({"--prereg", r.variant("p.json", p)}), "no later test day");
+    p["test_days"]["TEST"] = {20250501};
+    CHECK_REFUSED(r.tune({"--prereg", r.variant("p.json", p)}), "test_days does not list");
+    CHECK(r.tune({"--stage", "test"}).code == 2);
+    // The frozen files still bind a test run, and its selection can no longer change.
+    json j = r.selection;
+    j["strategies"]["as"]["gamma_bp"] = 0.001;
+    CHECK_REFUSED(r.run_with({"--selection", r.variant("s.json", j), "--set", gamma1, "--rerun-reason", "x"}),
+                  "the selection file changed after");
+    write_text(r.root / "stray.txt", "x");
+    CHECK_REFUSED(r.tune({"--set", "/as/extra_half_spread_bps=1"}), "working tree is not clean");
+    CHECK(r.ledger().size() == 6);
+    CHECK(r.n_run_dirs() == 4);
+}
+
+TEST_CASE("mmsim main: basis points on an open day") {
+    const Repo r(true);
+    EvtHeader h{};
+    std::vector<Event> ev;
+    std::string err;
+    REQUIRE(load_evt(r.evt, h, ev, err));
+    constexpr Ts kDevMidnight = 1'733'011'200'000'000;  // 2024-12-01
+    for (Event& e : ev) {
+        e.local_ts_us += kDevMidnight - kTestMidnight;
+        e.exch_ts_us += kDevMidnight - kTestMidnight;
+    }
+    const std::string evt = (r.root / "data/dev.evt").string(), out = (r.root / "results/runs").string();
+    REQUIRE(write_evt(evt, make_evt_header(20241201, "BTCUSDT", 0.1, 0.001, 0), ev, err));
+    const auto run = [&](const std::string& cfg, const std::string& name, std::vector<std::string> extra) {
+        extra.insert(extra.begin(), {"mmsim", cfg, evt, "--out", out, "--name", name});
+        return r.run(extra);
+    };
+    const auto file = [&](const std::string& name, const char* f) {
+        for (const auto& e : fs::directory_iterator(out))
+            if (e.path().filename().string().find("_" + name + "_") != std::string::npos) return read_text(e.path() / f);
+        return std::string();
+    };
+    REQUIRE(run(r.cfg_path, "bp", {"--set", "/as/extra_half_spread_bps=0.02"}).code == 0);
+    const json q = json::parse(file("bp", "summary.json"))["quote_settings"];
+    const double per_bp = q["mid_start_ticks"].get<double>() * 1e-4;
+    CHECK(q["gamma_bp"] == 0.002);
+    CHECK(q["extra_half_spread_bps"] == 0.02);
+    CHECK(q["requote_bps"] == 0);
+    CHECK(q["gamma"] == 0.002 / per_bp);
+    CHECK(q["extra_half_spread_ticks"] == 0.02 * per_bp);
+    CHECK(q["requote_ticks"] == 1);
+
+    // The same run in ticks: a config file that has tick fields only.
+    json t = r.cfg;
+    for (const char* f : app::kTunedFields) t["as"].erase(f);
+    t["fill_matched"].erase("max_extra_bps");
+    t["as"]["gamma"] = q["gamma"];
+    t["as"]["extra_half_spread_ticks"] = q["extra_half_spread_ticks"];
+    const std::string tick_cfg = r.variant("ticks.json", t);
+    REQUIRE(run(tick_cfg, "ticks", {}).code == 0);
+    CHECK(file("ticks", "fills.csv").size() > 1000);
+    CHECK(file("ticks", "fills.csv") == file("bp", "fills.csv"));
+    CHECK(file("ticks", "pnl_1min.csv") == file("bp", "pnl_1min.csv"));
+    const json qt = json::parse(file("ticks", "summary.json"))["quote_settings"];
+    CHECK(qt["gamma_bp"].is_null());
+    CHECK(qt["gamma"] == q["gamma"]);
+
+    // Both forms of one setting, or a search limit in the other unit.
+    for (const auto& [set, text] : std::vector<std::pair<std::string, std::string>>{
+             {"/as/gamma_bp=0.1", "/as/gamma and /as/gamma_bp are the same setting"},
+             {"/as/extra_half_spread_bps=1", "/as/extra_half_spread_ticks and"},
+             {"/fill_matched/max_extra_bps=9", "needs /as/extra_half_spread_bps"}}) {
+        const Outcome o = run(tick_cfg, "x", {"--set", set});
+        CHECK(o.code == 2);
+        CHECK(o.err.find(text) != std::string::npos);
+    }
+    CHECK(run(r.cfg_path, "x", {"--set", "/as/requote_ticks=1"}).code == 2);
+    CHECK(run(r.cfg_path, "x", {"--set", "/fill_matched/max_extra_ticks=9"}).code == 2);
+    CHECK(run(r.cfg_path, "x", {"--set", "/as/gamma_bp=-1"}).code == 2);
+    CHECK(run(tick_cfg, "switched", {"--set", "/as/gamma=null", "--set", "/as/gamma_bp=0.002"}).code == 0);
+    CHECK(file("switched", "fills.csv") == file("bp", "fills.csv"));
+
+    // Open days take no stage, and are not logged.
+    CHECK_REFUSED(run(r.cfg_path, "x", {"--stage", "validation", "--prereg", r.prereg_path}), "is for test days");
+    CHECK_FALSE(fs::exists(r.ledger_path()));
 }
 
 TEST_CASE("mmsim main: checks that hold on every day") {

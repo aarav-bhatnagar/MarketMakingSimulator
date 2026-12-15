@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from mmml.ml.splits import LEDGER_KEYS, PreregChanged, TestDayReused, TestLedger, walk_forward_folds
+from mmml.ml.splits import (LEDGER_KEYS, DevLedger, NotTestedYet, PreregChanged, TestDayReused, TestLedger,
+                            walk_forward_folds)
 
 LEDGER_FIXTURE = Path(__file__).resolve().parents[2] / "cpp" / "tests" / "fixtures" / "test_ledger.jsonl"
 
@@ -106,3 +107,36 @@ def test_ledger_fixture_shared_with_mmsim(tmp_path):
     p.write_text('{"symbol": "TEST", "date": 20250401}\n')  # the line format before the shared schema
     with pytest.raises(ValueError, match="lacks exp_id"):
         TestLedger(p).entries()
+
+
+def test_validation_only_after_the_test_runs(tmp_path):
+    # cpp/tests/test_day_guard.cpp makes the same checks on this file.
+    src = LEDGER_FIXTURE.with_name("validation_ledger.jsonl")
+    led, f = TestLedger(src), "f" * 64
+    for strategy in ("as", "as_ml"):
+        led.check("v", "TEST", 20250401, "validation", None, f, strategy)
+        for day in (20250501, 20250601, 20250701, 20250801, 20250901, 20251001):
+            with pytest.raises(NotTestedYet, match="primary/as_ml"):
+                led.check("v", "TEST", day, "validation", "no excuse", f, strategy)
+        with pytest.raises(NotTestedYet):
+            TestLedger(tmp_path / "none.jsonl").check("v", "TEST", 20250401, "validation", None, f, strategy)
+    with pytest.raises(NotTestedYet, match="slow/as_ml"):
+        led.check("v", "TEST", 20250401, "validation", None, f, "as_ml", "slow")
+    # record() applies the rule as well.
+    p = tmp_path / "l.jsonl"
+    p.write_bytes(src.read_bytes())
+    TestLedger(p).record("v", "TEST", 20250401, stage="validation", prereg_sha256=f, strategy="as_ml")
+    with pytest.raises(NotTestedYet):
+        TestLedger(p).record("v", "TEST", 20250501, stage="validation", prereg_sha256=f, strategy="as_ml")
+
+
+def test_dev_ledger_takes_dev_days_without_a_prereg(tmp_path):
+    led = DevLedger(tmp_path / "dev.jsonl")
+    assert led.record("e", "BTCUSDT", 20250301)["prereg_sha256"] is None
+    with pytest.raises(TestDayReused):
+        led.record("e", "BTCUSDT", 20250301)
+    with pytest.raises(ValueError, match="not a dev day"):
+        led.record("e", "BTCUSDT", 20250401)
+    with pytest.raises(ValueError, match="no prereg_sha256"):
+        led.record("e2", "BTCUSDT", 20250301, prereg_sha256="ff")
+    assert len(led.entries()) == 1

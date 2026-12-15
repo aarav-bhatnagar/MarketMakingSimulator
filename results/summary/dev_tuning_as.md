@@ -92,6 +92,9 @@ In the same section, the "Validation" bullet should list the extra half-spread a
 
 ## Wanted changes in `cpp/` (not made)
 
+*Update, 2026-12-15: items 1 and 2 were made after this study (SPEC §6 and §7.1), and SPEC §7 has the wording
+proposed above. Item 3 is still open.*
+
 Items 1 and 2 block the walk-forward, not this study. They come from reading SPEC §7.1 as of `635157c`; the new
 binary was not run here.
 

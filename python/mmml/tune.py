@@ -11,16 +11,12 @@ directories). Resuming skips the rows that finished and refuses a changed grid, 
 binary or input file.
 
 Units. Widening, gamma and the requote threshold are specified in basis points so that one
-grid means the same thing on both symbols and every price level. They are converted to the
-ticks mmsim expects with the mid at the END OF THE WARM-UP of the same day, which is known
-before the first scored minute (no lookahead):
-
-    ticks_per_bp            = mid_ticks * 1e-4
-    extra_half_spread_ticks = extra_bps * ticks_per_bp
-    gamma [1/(tick unit)]   = gamma_bp [1/(bp unit)] / ticks_per_bp
-
-The last line keeps gamma * price dimensionless. The skew per inventory unit is
-gamma * sigma^2 * tau, so with sigma in bp/sqrt(s) it is gamma_bp * sigma_bp^2 * tau bp.
+grid means the same thing on both symbols and every price level. mmsim converts them itself
+with the mid at the END OF THE WARM-UP of the same day, which is known before the first scored
+minute (no lookahead; SPEC 6). ``mid_ticks`` in results.csv is that mid, from summary.json.
+Study as1 ran before mmsim had bp settings: it converted the same way in Python, with the mid
+from a 31-minute reference run (``mid_ticks`` in its study.json). Its results.csv has the same
+columns, so ``report`` and ``chart`` read it; it cannot be resumed.
 
 Only dev days are accepted, by file name and by .evt header; mmsim has its own guard.
 """
@@ -46,10 +42,10 @@ import pandas as pd
 
 from mmml.data.evt import read_evt_header
 from mmml.ml.rundir import file_hash, git_info, make_run_dir, write_json
+from mmml.ml.splits import DEV_DATES, DEV_SYMBOLS, is_dev_day
+from mmml.prereg import UNIT_PAIRS, check_grid_parity
 
 REPO = Path(__file__).resolve().parents[2]
-DEV_SYMBOLS = ("BTCUSDT", "ETHUSDT")
-DEV_DATES = (20241201, 20250101, 20250201, 20250301)
 # SPEC 8 asks for a minimum fill count and gives no number. Proposed: 100 maker fills on
 # every day used for the choice.
 MIN_FILLS_PER_DAY = 100
@@ -61,7 +57,7 @@ class NotADevDay(ValueError):
 
 
 def assert_dev_day(symbol: str, date: int) -> None:
-    if symbol not in DEV_SYMBOLS or int(date) not in DEV_DATES:
+    if not is_dev_day(symbol, date):
         raise NotADevDay(f"{symbol} {date} is not a dev day (SPEC 7.1); tune.py runs dev days only")
 
 
@@ -89,14 +85,22 @@ class Cell:
     def id(self) -> str:
         return f"x{self.extra_bps:g}_g{self.gamma_bp:g}_r{self.requote_bps:g}_a{self.max_age_ms}"
 
-    def overrides(self, mid_ticks: float) -> dict[str, float]:
-        tpb = mid_ticks * 1e-4
+    def overrides(self) -> dict[str, float]:
         return {
-            "/as/extra_half_spread_ticks": round(self.extra_bps * tpb, 6),
-            "/as/gamma": self.gamma_bp / tpb,
-            "/as/requote_ticks": max(1.0, round(self.requote_bps * tpb, 6)),
+            "/as/extra_half_spread_bps": self.extra_bps,
+            "/as/gamma_bp": self.gamma_bp,
+            "/as/requote_bps": self.requote_bps,
             "/as/max_quote_age_ms": self.max_age_ms,
         }
+
+
+def without_tick_fields(cfg: dict) -> dict:
+    """The config without the settings that a cell gives in bp: mmsim refuses both forms."""
+    cfg = json.loads(json.dumps(cfg))
+    for ticks, _ in UNIT_PAIRS:
+        cfg.get("as", {}).pop(ticks, None)
+    cfg.get("fill_matched", {}).pop("max_extra_ticks", None)
+    return cfg
 
 
 def study_cells(name: str) -> list[Cell]:
@@ -109,39 +113,19 @@ def study_cells(name: str) -> list[Cell]:
     return list(dict.fromkeys(main + req + age))
 
 
-def check_grid_parity(as_grid: list[dict], ml_grid: list[dict]) -> int:
-    """Both arms get the same number of distinct configurations, both can widen, and every
-    ML configuration with alpha = beta = 0 is also an AS configuration. Returns the count."""
-    def key(c):
-        return tuple(sorted(c.items()))
+def proposed_prereg_grids() -> dict[str, list[dict]]:
+    """Proposal after study as1, not frozen: 32 configurations per arm, in the format of the
+    prereg's ``grids``. AS spends on a finer width grid what AS+ML spends on alpha. Requote
+    (1 tick) and quote age (5 s) are fixed."""
+    def point(x, g, a):
+        return {"gamma_bp": g, "requote_bps": 0, "extra_half_spread_bps": x, "alpha": a, "beta": 0}
 
-    for nm, g in (("AS", as_grid), ("AS+ML", ml_grid)):
-        if len({key(c) for c in g}) != len(g):
-            raise ValueError(f"{nm} grid has duplicates")
-        if len({c["extra_bps"] for c in g}) < 2:
-            raise ValueError(f"{nm} grid cannot widen its quotes")
-    if any(c.get("alpha", 0) or c.get("beta", 0) for c in as_grid):
-        raise ValueError("AS grid uses the signal")
-    if len(as_grid) != len(ml_grid):
-        raise ValueError(f"unequal tuning budget: AS {len(as_grid)}, AS+ML {len(ml_grid)}")
-    as_keys = {key({k: v for k, v in c.items() if k not in ("alpha", "beta")}) for c in as_grid}
-    for c in ml_grid:
-        if not c.get("alpha", 0) and not c.get("beta", 0):
-            if key({k: v for k, v in c.items() if k not in ("alpha", "beta")}) not in as_keys:
-                raise ValueError(f"AS grid lacks the ML configuration {c} at alpha = 0")
-    return len(as_grid)
-
-
-def proposed_prereg_grids() -> tuple[list[dict], list[dict]]:
-    """Proposal after study as1, not frozen: 32 configurations per arm. AS spends on a finer
-    width grid what AS+ML spends on alpha. Requote (1 tick) and quote age (5 s) are fixed."""
     as_widths = (0.5, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 4.5, 5, 6, 8)
-    gammas = (0.1, 1.0)
-    as_grid = [{"extra_bps": float(x), "gamma_bp": g} for x in as_widths for g in gammas]
-    ml_grid = [{"extra_bps": float(x), "gamma_bp": g, "alpha": a}
-               for x in (1, 2, 3, 5) for g in gammas for a in (0.0, 0.5, 1.0, 2.0)]
-    check_grid_parity(as_grid, ml_grid)
-    return as_grid, ml_grid
+    gammas = (0.1, 1)
+    grids = {"as": [point(x, g, 0) for x in as_widths for g in gammas],
+             "as_ml": [point(x, g, a) for x in (1, 2, 3, 5) for g in gammas for a in (0, 0.5, 1, 2)]}
+    check_grid_parity(grids["as"], grids["as_ml"])
+    return grids
 
 
 # --- scheduling -------------------------------------------------------------------------
@@ -187,11 +171,11 @@ FIELDS = KEYS + [
     "max_abs_q_frac", "submits", "sharpe_day", "cross_pct", "split_pct", "gap_minutes"]
 
 
-def row_from_summary(cell: Cell, mid_ticks: float, s: dict) -> dict:
+def row_from_summary(cell: Cell, s: dict) -> dict:
     p, n = s["pnl"], s["sizing"]
     return {
-        "cell": cell.id, "symbol": s["symbol"], "date": s["date"], **asdict(cell), "mid_ticks": mid_ticks,
-        "status": "ok", "run_id": s["run_id"], "minutes": s["minutes_scored"], "net": p["net"], "fills": s["fills"],
+        "cell": cell.id, "symbol": s["symbol"], "date": s["date"], **asdict(cell),
+        "mid_ticks": s["quote_settings"]["mid_start_ticks"], "status": "ok", "run_id": s["run_id"], "minutes": s["minutes_scored"], "net": p["net"], "fills": s["fills"],
         "notional": p["traded_notional"], "spread_capture": p["spread_capture"],
         "adverse_1s": p["adverse_selection_1s"], "inventory": p["inventory"], "maker_fees": p["maker_fees"],
         "eod_exit": p["eod_exit_cost"], "half_spread_k_ticks": 1.0 / s["calibration"]["k_used"],
@@ -237,23 +221,11 @@ def _latest_summary(root: Path, name: str, symbol: str, date: int) -> dict:
     return json.loads(found[-1].read_text())
 
 
-def command(exe: Path, cfg: Path, evt: Path, out: Path, name: str, sets: dict, minutes: int = 0) -> list[str]:
+def command(exe: Path, cfg: Path, evt: Path, out: Path, name: str, sets: dict) -> list[str]:
     cmd = [str(exe), str(cfg), str(evt), "--out", str(out), "--name", name]
-    if minutes:
-        cmd += ["--minutes", str(minutes)]
     for k, v in sets.items():
         cmd += ["--set", f"{k}={json.dumps(v)}"]
     return cmd
-
-
-def reference_mid(exe: Path, cfg: Path, evt: Path, out: Path, symbol: str, date: int) -> float:
-    """Mid (ticks) at the end of the warm-up, from a run of the first 31 minutes."""
-    subprocess.run(command(exe, cfg, evt, out, "ref", {}, minutes=31), cwd=REPO, check=True, capture_output=True)
-    s, h = _latest_summary(out, "ref", symbol, date), read_evt_header(evt)
-    if not s["started"]:
-        raise RuntimeError(f"{symbol} {date}: the book was not valid at the end of the warm-up")
-    z = s["sizing"]
-    return z["order_notional_at_start"] / (z["order_size_lots"] * h.lot_size * h.tick_size)
 
 
 def open_study(study: str, exe: Path, base_cfg: Path, data_dir: Path, resume: Path | None) -> tuple[Path, dict]:
@@ -261,7 +233,7 @@ def open_study(study: str, exe: Path, base_cfg: Path, data_dir: Path, resume: Pa
     days = [(s, d) for d in DEV_DATES for s in DEV_SYMBOLS]
     evts = {f"{s}_{d}": evt_path(data_dir, s, d) for s, d in days}
     spec = {"study": study, "cells": [asdict(c) for c in cells], "days": [list(x) for x in days],
-            "min_fills_per_day": MIN_FILLS_PER_DAY, "base_config": json.loads(base_cfg.read_text()),
+            "min_fills_per_day": MIN_FILLS_PER_DAY, "base_config": without_tick_fields(json.loads(base_cfg.read_text())),
             "inputs": {k: file_hash(p) for k, p in evts.items()}}
     if resume:
         d = Path(resume).resolve()
@@ -277,15 +249,8 @@ def open_study(study: str, exe: Path, base_cfg: Path, data_dir: Path, resume: Pa
     write_json(d / "base_config.json", spec["base_config"])
     spec |= {"exe_sha256": _sha(d / "mmsim.exe"), "git": git_info()}
     (d / "runs").mkdir()
-    spec["mid_ticks"] = {
-        k: reference_mid(d / "mmsim.exe", d / "base_config.json", p, d / "runs", *_split(k)) for k, p in evts.items()}
     write_json(d / "study.json", spec)
     return d, spec
-
-
-def _split(k: str) -> tuple[str, int]:
-    s, d = k.split("_")
-    return s, int(d)
 
 
 def run_study(d: Path, spec: dict, data_dir: Path, max_workers: int, headroom_gb: float) -> int:
@@ -298,34 +263,33 @@ def run_study(d: Path, spec: dict, data_dir: Path, max_workers: int, headroom_gb
     print(f"{d.name}: {len(jobs)} runs to do of {len(cells) * len(days)}, memory budget {budget / GB:.1f} GB, "
           f"max {max_workers} workers", flush=True)
     flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
-    running: list[tuple[subprocess.Popen, tuple, float, int]] = []
+    running: list[tuple[subprocess.Popen, tuple, int]] = []
     t0, failed = time.time(), 0
     try:
         while jobs or running:
             while jobs:
-                i = pick_next([need[(s, x)] for _, s, x in jobs], [r[3] for r in running], budget, max_workers)
+                i = pick_next([need[(s, x)] for _, s, x in jobs], [r[2] for r in running], budget, max_workers)
                 if i is None:
                     break
                 c, s, x = jobs[i]
                 if running and available_memory() < need[(s, x)] + GB:
                     break  # something else took memory: wait for a run to end
                 jobs.pop(i)
-                mid = spec["mid_ticks"][f"{s}_{x}"]
                 cmd = command(d / "mmsim.exe", d / "base_config.json", evt_path(data_dir, s, x), d / "runs", c.id,
-                              c.overrides(mid))
+                              c.overrides())
                 p = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      creationflags=flags)
-                running.append((p, (c, s, x), mid, need[(s, x)]))
+                running.append((p, (c, s, x), need[(s, x)]))
                 time.sleep(1.0)
             time.sleep(0.5)
             for r in [r for r in running if r[0].poll() is not None]:
                 running.remove(r)
-                p, (c, s, x), mid, _ = r
+                p, (c, s, x), _ = r
                 if p.returncode == 0:
-                    rows[(c.id, s, x)] = row_from_summary(c, mid, _latest_summary(d / "runs", c.id, s, x))
+                    rows[(c.id, s, x)] = row_from_summary(c, _latest_summary(d / "runs", c.id, s, x))
                 else:
                     failed += 1
-                    rows[(c.id, s, x)] = {"cell": c.id, "symbol": s, "date": x, **asdict(c), "mid_ticks": mid,
+                    rows[(c.id, s, x)] = {"cell": c.id, "symbol": s, "date": x, **asdict(c),
                                           "status": f"exit{p.returncode}"}
                 save_rows(d / "results.csv", rows)
     finally:

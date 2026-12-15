@@ -8,6 +8,10 @@
    tuning in mmsim) and, after a line is appended to ``results/test_ledger.jsonl``, reads
    the test day d_i once to write its ``.sig`` and out-of-sample metrics. No refit.
 
+A run whose folds all evaluate dev days (``--min-test-index 4`` on d_1..d_4) is a dev run: it
+goes to ``results/dev_ledger.jsonl`` and ignores the pre-registration. Dev days and test days
+cannot be mixed in one run.
+
 CLI::
 
     $env:PYTHONPATH="python"
@@ -32,14 +36,15 @@ import numpy as np
 
 import mmml
 from mmml.data.evt import write_sig
+from mmml.prereg import load_prereg
 
 from .featio import FeatureDay, discover_dates, feature_path, load_day
 from .labels import day_labels, horizon_name, parse_horizon, tradable_return
 from .metrics import signal_metrics
 from .predict import predict_day
-from .rundir import (DEFAULT_LEDGER, DEFAULT_PREREG, DEFAULT_RUNS_DIR, REPO_ROOT, file_hash, git_info, make_run_dir,
+from .rundir import (DEFAULT_DEV_LEDGER, DEFAULT_LEDGER, DEFAULT_PREREG, DEFAULT_RUNS_DIR, REPO_ROOT, file_hash, git_info, make_run_dir,
                      prereg_info, write_json)
-from .splits import TestLedger, dev_days, walk_forward_folds
+from .splits import DevLedger, TestLedger, dev_days, is_dev_day, walk_forward_folds
 from .train import XY, TrainConfig, concat_xy, day_xy, fit_fold, tune_on_dev
 
 DEFAULT_FEATURE_DIR = REPO_ROOT / "data" / "features"
@@ -84,7 +89,7 @@ def _summary(fold_metrics: list[dict]) -> dict:
 
 
 def run_walkforward(symbols: list[str], horizon: str, cfg: TrainConfig, exp_id: str, feature_dir: Path,
-                    runs_dir: Path = DEFAULT_RUNS_DIR, ledger_path: Path = DEFAULT_LEDGER, pool: bool = False,
+                    runs_dir: Path = DEFAULT_RUNS_DIR, ledger_path: Path | None = None, pool: bool = False,
                     min_test_index: int = 5, hparams: dict | None = None, rerun_reason: str | None = None,
                     tradable_latency_us: int | None = None, prereg_path: Path | None = DEFAULT_PREREG,
                     log=print) -> Path:
@@ -98,12 +103,23 @@ def run_walkforward(symbols: list[str], horizon: str, cfg: TrainConfig, exp_id: 
         raise SystemExit("--pool needs the same dates for every symbol")
     overlap_rows = None  # h / grid, set from the first loaded day
 
-    prereg = prereg_info(prereg_path)
+    evaluated = [is_dev_day(s, f.test_date) for s in symbols for f in walk_forward_folds(dates[s], min_test_index)]
+    dev_run = all(evaluated)
+    if any(evaluated) and not dev_run:
+        raise SystemExit("the folds evaluate both dev days and test days; run them separately (SPEC 7.1)")
+    ledger_path = Path(ledger_path or (DEFAULT_DEV_LEDGER if dev_run else DEFAULT_LEDGER))
+    if dev_run and ledger_path.resolve() == DEFAULT_LEDGER.resolve():
+        raise SystemExit(f"a run on dev days does not go into the test ledger {ledger_path} (SPEC 7.1)")
+    if not dev_run and ledger_path.resolve() == DEFAULT_DEV_LEDGER.resolve():
+        raise SystemExit(f"a run on test days does not go into the dev ledger {ledger_path} (SPEC 7.1)")
+    prereg = None if dev_run else prereg_info(prereg_path)
     prereg_sha = prereg["sha256"] if prereg else None
-    if prereg is None and Path(ledger_path).resolve() == DEFAULT_LEDGER.resolve():
+    if prereg:
+        load_prereg(prereg_path)
+    elif not dev_run and ledger_path.resolve() == DEFAULT_LEDGER.resolve():
         raise SystemExit(f"the test days need a frozen pre-registration ({prereg_path} not found, SPEC 7.1); "
-                         f"for dev or synthetic days pass another --ledger")
-    ledger = TestLedger(ledger_path)
+                         f"for synthetic days pass another --ledger")
+    ledger = DevLedger(ledger_path) if dev_run else TestLedger(ledger_path)
     # Fail fast, before any work or run dir, if a planned test day was already used.
     # The check inside ``ledger.record`` (under a lock) remains the actual guard.
     for s in symbols:
@@ -239,7 +255,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exp-id", required=True)
     ap.add_argument("--feature-dir", type=Path, default=DEFAULT_FEATURE_DIR)
     ap.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
-    ap.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
+    ap.add_argument("--ledger", type=Path,
+                    help="default: results/dev_ledger.jsonl if every fold evaluates a dev day, else results/test_ledger.jsonl")
     ap.add_argument("--prereg", type=Path, default=DEFAULT_PREREG)
     ap.add_argument("--hparams", type=Path, help="JSON file with fixed hyperparameters (skips dev tuning)")
     ap.add_argument("--rerun-reason", help="allow re-evaluating already-used test days; logged in the ledger")

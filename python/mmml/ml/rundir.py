@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_RUNS_DIR = REPO_ROOT / "results" / "runs"
 DEFAULT_PREREG = REPO_ROOT / "configs" / "prereg.json"
 DEFAULT_LEDGER = REPO_ROOT / "results" / "test_ledger.jsonl"
+DEFAULT_DEV_LEDGER = REPO_ROOT / "results" / "dev_ledger.jsonl"
 _MB = 1 << 20
 
 

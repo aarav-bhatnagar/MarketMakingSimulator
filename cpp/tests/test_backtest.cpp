@@ -407,6 +407,42 @@ TEST_CASE("backtest: model latencies from 1 us to 100 ms are the same run") {
     CHECK_FALSE(same_fills(ref, go(100'001)));
 }
 
+TEST_CASE("backtest: settings in basis points equal the same settings in ticks") {
+    const std::vector<Event> ev = synth_events();
+    const EvtHeader h = make_evt_header(kDate, "TEST", 0.1, 0.001, ev.size());
+    DayConfig bp = day_cfg();
+    bp.as.gamma = 123;  // ignored
+    bp.bp.gamma = 0.02;
+    bp.bp.requote = 0.0;
+    bp.bp.extra = true;
+    std::vector<FillRow> fa, fb;
+    const DayResult a = run_day(bp, h, ev, {}, 0.05, false, nullptr, fa);
+    REQUIRE(a.started);
+    const double per_bp = a.mid_start * 1e-4;
+    CHECK(a.gamma_ticks == 0.02 / per_bp);
+    CHECK(a.extra_ticks == 0.05 * per_bp);
+    CHECK(a.requote_ticks == 1.0);  // the minimum
+    CHECK(fa.size() > 10);
+    DayConfig t = day_cfg();
+    t.as.gamma = a.gamma_ticks;
+    t.as.requote_ticks = a.requote_ticks;
+    const DayResult b = run_day(t, h, ev, {}, a.extra_ticks, false, nullptr, fb);
+    CHECK(same_fills(fa, fb));
+    CHECK(a.eq_final == b.eq_final);
+    CHECK(b.gamma_ticks == a.gamma_ticks);
+
+    bp.bp.requote = 3.0;
+    CHECK(run_day(bp, h, ev, {}, 0.05, false, nullptr, fa).requote_ticks == std::max(1.0, 3.0 * per_bp));
+
+    // Only the warm-up decides the conversion: later prices do not change it.
+    std::vector<Event> later = ev;
+    for (Event& e : later)
+        if (e.local_ts_us > a.start_ts) e.price_ticks += 50;
+    const DayResult c = run_day(bp, h, later, {}, 0.05, false, nullptr, fb);
+    CHECK(c.mid_start == a.mid_start);
+    CHECK(c.extra_ticks == a.extra_ticks);
+}
+
 TEST_CASE("fill_match: success and failure flags") {
     const auto go = [](FillMatchConfig c, auto fn) {
         const FillMatchResult r = match_fills(c, fn);

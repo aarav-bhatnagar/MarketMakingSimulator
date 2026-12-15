@@ -110,6 +110,53 @@ TEST_CASE("day_guard: the shared ledger fixture is read with the same rules as i
     CHECK(err.find("prereg_sha256") != std::string::npos);
 }
 
+TEST_CASE("day_guard: the grid rules, as in Python") {
+    // python/tests/test_prereg.py reads the same cases.
+    std::ifstream in("cpp/tests/fixtures/prereg_grids.json");
+    const json cases = json::parse(in);
+    REQUIRE(cases.size() > 10);
+    for (const json& c : cases) {
+        std::string err;
+        const bool ok = app::check_grids(c["grids"], err);
+        CAPTURE(c["name"].get<std::string>());
+        CAPTURE(err);
+        CHECK(ok == c["error"].is_null());
+        if (!c["error"].is_null()) CHECK(err.find(c["error"].get<std::string>()) != std::string::npos);
+    }
+    std::string err;
+    for (const json& g : {json(), json::array(), json{{"as", cases[0]["grids"]["as"]}}, json{{"gamma", {1, 2}}}})
+        CHECK_FALSE(app::check_grids(g, err));
+}
+
+TEST_CASE("day_guard: a day is tuned on only after its test runs, as in Python") {
+    // python/tests/test_ml_splits.py makes the same checks on the same file.
+    const std::string path = "cpp/tests/fixtures/validation_ledger.jsonl";
+    std::string err;
+    int n = 0;
+    json l = line("sim-val");
+    l["stage"] = "validation";
+    l["prereg_sha256"] = std::string(64, 'f');
+    l["ablation"] = "primary";
+    for (const char* strategy : {"as", "as_ml"}) {
+        l["strategy"] = strategy;
+        l["day"] = 20250401;
+        CHECK(app::check_ledger(path, l, n, err));
+        for (const int day : {20250501, 20250601, 20250701, 20250801, 20250901, 20251001}) {
+            l["day"] = day;
+            l["rerun_reason"] = "no excuse";
+            CHECK_FALSE(app::check_ledger(path, l, n, err));
+            CHECK(err.find("primary/as_ml") != std::string::npos);
+            l["rerun_reason"] = nullptr;
+        }
+        CHECK_FALSE(app::check_ledger("no_such_ledger.jsonl", l, n, err));
+    }
+    // An ablation that is tuned on the day must have been tested on it as well.
+    l["day"] = 20250401;
+    l["ablation"] = "slow";
+    CHECK_FALSE(app::check_ledger(path, l, n, err));
+    CHECK(err.find("slow/as_ml") != std::string::npos);
+}
+
 TEST_CASE("day_guard: ledger append, lock and directory") {
     const TmpDir t;
     std::string err;
