@@ -384,7 +384,7 @@ Commit and push to `origin/main` at the completion of each milestone. The front-
   - doctest covers snapshot reset, level delete, depth queries, and recentering;
   - the book matches a naive `std::map` reference book at every batch end on a full day (randomized checks);
   - `bench` reports events/s over all files.
-- [ ] **M3 Matching engine.** `order_pool`, `id_map`, `matching_engine` (optimised) + v0 reference, `l3_synth`, `mebench`, vendored Google Benchmark, `asan` build target. *Accept:*
+- [x] **M3 Matching engine.** `order_pool`, `id_map`, `matching_engine` (optimised) + v0 reference, `l3_synth`, `mebench`, vendored Google Benchmark, `asan` build target. *Accept:*
   - every edge-case test in §4.1 passes;
   - the randomized differential test passes over ≥ 10M random ops against v0;
   - the ASan test run is clean;
