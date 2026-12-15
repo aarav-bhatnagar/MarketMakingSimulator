@@ -191,13 +191,15 @@ export default function Surface3D() {
         />
         <CanvasTip tip={tip} width={W} height={H} />
       </div>
-      <div className="fig-controls">
-        <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover to read the depth'} />
-        {!reduced && (
-          <button type="button" className="btn btn-ghost" aria-pressed={paused} onClick={() => setPaused(!paused)}>
-            {paused ? 'Resume motion' : 'Pause motion'}
-          </button>
-        )}
+      <div className="fig-panel">
+        <div className="fig-bar">
+          <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover to read the depth'} />
+          {!reduced && (
+            <button type="button" className="btn btn-ghost" aria-pressed={paused} onClick={() => setPaused(!paused)}>
+              {paused ? 'Resume motion' : 'Pause motion'}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )

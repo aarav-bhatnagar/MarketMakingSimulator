@@ -464,72 +464,77 @@ export default function BootstrapAnimation() {
           aria-label={`Animated illustration of the stationary block bootstrap on illustrative data. Top: a synthetic, autocorrelated 1-minute PnL series over four test days separated by day boundaries. Random blocks of geometric length (mean ${S.meanL} minutes), never crossing a day boundary, are highlighted and copied in order into a resample strip below. Each finished resample adds one dot to a histogram of resampled Sharpe ratios on the right; after 200 resamples the 2.5th and 97.5th percentiles are marked as a 95 percent confidence interval from ${f3(S.ciLo)} to ${f3(S.ciHi)}.`}
         />
       </div>
-      <div className="ctl-row">
-        <label htmlFor="boot-L" className="ctl-label">
-          MEAN BLOCK LENGTH
-        </label>
-        <input
-          id="boot-L"
-          className="range"
-          type="range"
-          min={0}
-          max={BLOCKS.length - 1}
-          step={1}
-          value={li}
-          aria-valuetext={BLOCKS[li] + ' minutes'}
-          onChange={(e) => {
-            const n = Number(e.target.value)
-            setLi(n)
-            showCi(sim(BLOCKS[n], seed))
-          }}
-        />
-        <output htmlFor="boot-L" className="mono gb-val">
-          {BLOCKS[li]} min
-        </output>
-        <button
-          type="button"
-          className="btn btn-sq"
-          onClick={() => {
-            setSeed(seed + 1)
-            showCi(sim(BLOCKS[li], seed + 1))
-          }}
-        >
-          New random resamples
-        </button>
-      </div>
-      <p className="change-line" aria-live="polite">
-        <span className="k">INTERVAL WIDTH</span>
-        {BLOCKS[li] === 1
-          ? `With blocks of 1 minute every minute is drawn independently: width ${f3(w)}. That ignores the autocorrelation, so the interval is too narrow. Try 10 minutes.`
-          : `Mean block ${BLOCKS[li]} min: width ${f3(w)}, against ${f3(wIid)} if minutes were treated as independent (${(w / wIid).toFixed(2)}×). Autocorrelated PnL carries less information than it seems, so honest intervals are wider.`}
-      </p>
-      <div className="fig-controls boot-controls">
-        <div className="btn-row">
-          <button
-            type="button"
-            className={paused ? 'btn btn-solid' : 'btn btn-ghost'}
-            onClick={() => setSt((p) => ({ ...p, playing: !p.playing }))}
-          >
-            {paused ? 'Play' : 'Pause'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            aria-label="Step one frame"
-            onClick={() => setSt((p) => ({ f: (p.f % nFrames) + 1, playing: false }))}
-          >
-            Step ▸
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={() => setSt({ f: 0, playing: true })}>
-            Restart
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={() => setSt((p) => ({ ...p, f: S.ciStart + 10 }))}>
-            Skip to interval
-          </button>
+      <div className="fig-panel">
+        <div className="ctl-grid">
+          <label htmlFor="boot-L" className="ctl-label">
+            MEAN BLOCK LENGTH
+          </label>
+          <div className="ctl-inline">
+            <input
+              id="boot-L"
+              className="range"
+              type="range"
+              min={0}
+              max={BLOCKS.length - 1}
+              step={1}
+              value={li}
+              aria-valuetext={BLOCKS[li] + ' minutes'}
+              onChange={(e) => {
+                const n = Number(e.target.value)
+                setLi(n)
+                showCi(sim(BLOCKS[n], seed))
+              }}
+            />
+            <output htmlFor="boot-L" className="mono gb-val">
+              {BLOCKS[li]} min
+            </output>
+            <button
+              type="button"
+              className="btn btn-sq"
+              onClick={() => {
+                setSeed(seed + 1)
+                showCi(sim(BLOCKS[li], seed + 1))
+              }}
+            >
+              New random resamples
+            </button>
+          </div>
+          <span className="ctl-label" id="boot-play">
+            PLAYBACK
+          </span>
+          <div className="btn-row" role="group" aria-labelledby="boot-play">
+            <button
+              type="button"
+              className={paused ? 'btn btn-solid' : 'btn btn-ghost'}
+              onClick={() => setSt((p) => ({ ...p, playing: !p.playing }))}
+            >
+              {paused ? 'Play' : 'Pause'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              aria-label="Step one frame"
+              onClick={() => setSt((p) => ({ f: (p.f % nFrames) + 1, playing: false }))}
+            >
+              Step ▸
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setSt({ f: 0, playing: true })}>
+              Restart
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setSt((p) => ({ ...p, f: S.ciStart + 10 }))}>
+              Skip to interval
+            </button>
+          </div>
         </div>
-        <span className="fig-note" aria-live="polite">
+        <p className="change-line" aria-live="polite">
+          <span className="k">INTERVAL WIDTH</span>
+          {BLOCKS[li] === 1
+            ? `With blocks of 1 minute every minute is drawn independently: width ${f3(w)}. That ignores the autocorrelation, so the interval is too narrow. Try 10 minutes.`
+            : `Mean block ${BLOCKS[li]} min: width ${f3(w)}, against ${f3(wIid)} if minutes were treated as independent (${(w / wIid).toFixed(2)}×). Autocorrelated PnL carries less information than it seems, so honest intervals are wider.`}
+        </p>
+        <p className="fig-note" aria-live="polite">
           {phaseText}
-        </span>
+        </p>
       </div>
     </div>
   )

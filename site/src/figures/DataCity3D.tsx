@@ -450,10 +450,12 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
       </div>
       {pinned && pin && (
         <div className="pin-panel" aria-live="polite">
-          <b>
-            {pin.sym} · {pinned.date}
-          </b>{' '}
-          (pinned; values from the converter's stats file)
+          <div className="pin-head">
+            <b>
+              {pin.sym} · {pinned.date}
+            </b>
+            <span>Pinned · values from the converter's stats file</span>
+          </div>
           <dl>
             <div>
               <dt>Events</dt>
@@ -488,51 +490,59 @@ export default function DataCity3D({ dataset }: { dataset: Dataset }) {
           </dl>
         </div>
       )}
-      <div className="fig-controls">
-        <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover a bar, click to pin it'} />
-        <div className="btn-row" role="group" aria-label="Read one day">
-          <button type="button" className="btn btn-sq" onClick={() => stepPin(-1)}>
-            ◀ Previous day
-          </button>
-          <button type="button" className="btn btn-sq" onClick={() => stepPin(1)}>
-            Next day ▶
-          </button>
-          {pin && (
-            <button type="button" className="btn btn-sq" onClick={() => setPin(null)}>
-              Unpin
+      <div className="fig-panel">
+        <div className="ctl-grid">
+          <span className="ctl-label" id="city-day">
+            READ ONE DAY
+          </span>
+          <div className="btn-row" role="group" aria-labelledby="city-day">
+            <button type="button" className="btn btn-sq" onClick={() => stepPin(-1)}>
+              ◀︎ Previous day
             </button>
-          )}
-        </div>
-      </div>
-      <div className="fig-controls">
-        <div role="group" aria-label="Highlight a symbol" className="btn-row">
-          {(
-            [
-              ['both', 'Both symbols'],
-              ['BTCUSDT', 'BTCUSDT'],
-              ['ETHUSDT', 'ETHUSDT'],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className="btn"
-              aria-pressed={sel === key}
-              onClick={() => setSel(key)}
-            >
-              {label}
+            <button type="button" className="btn btn-sq" onClick={() => stepPin(1)}>
+              Next day ▶︎
             </button>
-          ))}
-          <button type="button" className="btn btn-ghost" aria-pressed={!moving} onClick={toggleMotion}>
-            {moving ? 'Pause motion' : 'Resume motion'}
-          </button>
+            {pin && (
+              <button type="button" className="btn btn-sq" onClick={() => setPin(null)}>
+                Unpin
+              </button>
+            )}
+          </div>
+          <span className="ctl-label" id="city-sym">
+            HIGHLIGHT
+          </span>
+          <div role="group" aria-labelledby="city-sym" className="btn-row">
+            {(
+              [
+                ['both', 'Both symbols'],
+                ['BTCUSDT', 'BTCUSDT'],
+                ['ETHUSDT', 'ETHUSDT'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className="btn"
+                aria-pressed={sel === key}
+                onClick={() => setSel(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="fig-note">
+        <p className="fig-note">
           Real dataset sizes from the converter's stats files. Bar height = book updates + trades for the day; the dark
           cap is the trade count on the same scale.{' '}
           {m.pending
             ? 'Dashed outlines are days still converting; their height carries no data.'
             : `${fmtMonth(first)} to ${fmtMonth(last)}, the 1st of each month; values read from data/bin/*.stats.json.`}
+        </p>
+        <div className="fig-bar">
+          <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover a bar, click to pin it'} />
+          <button type="button" className="btn btn-ghost" aria-pressed={!moving} onClick={toggleMotion}>
+            {moving ? 'Pause motion' : 'Resume motion'}
+          </button>
         </div>
       </div>
     </div>

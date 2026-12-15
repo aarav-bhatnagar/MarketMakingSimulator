@@ -322,34 +322,41 @@ export default function QuoteExplorer() {
         <p aria-live="polite" className="qx-sentence">
           {parts.join(' ')}
         </p>
-        <p className="change-line qx-change" aria-live="polite">
+        <p className="change-line" aria-live="polite">
           <span className="k">WHAT JUST CHANGED</span>
           {change}
         </p>
-        <div className="readouts qx-readouts">
-          <span>
-            mid <b>{fx(tg.S, 2)}</b>
-          </span>
-          <span>
-            r <b>{fx(tg.r, 3)}</b>
-          </span>
-          <span>
-            r′ <b>{rpShown}</b>
-          </span>
-          <span>
-            bid <b className="c-bid">{px(tg.bidT)}</b>
-          </span>
-          <span>
-            ask <b className="c-ask">{px(tg.askT)}</b>
-          </span>
-          <span>
-            spread <b>{tg.askT - tg.bidT} ticks</b>
-          </span>
-          <span>
-            centre vs mid <b>{sg((tg.bidT + tg.askT) / 2 - tg.sT, 1)} ticks</b>
-          </span>
-        </div>
-        <div className="qx-sliders">
+        <dl className="readouts qx-group">
+          <div>
+            <dt>mid s</dt>
+            <dd>{fx(tg.S, 2)}</dd>
+          </div>
+          <div>
+            <dt>r</dt>
+            <dd>{fx(tg.r, 3)}</dd>
+          </div>
+          <div>
+            <dt>r′</dt>
+            <dd>{rpShown}</dd>
+          </div>
+          <div>
+            <dt>bid</dt>
+            <dd className="c-bid">{px(tg.bidT)}</dd>
+          </div>
+          <div>
+            <dt>ask</dt>
+            <dd className="c-ask">{px(tg.askT)}</dd>
+          </div>
+          <div>
+            <dt>spread</dt>
+            <dd>{tg.askT - tg.bidT} ticks</dd>
+          </div>
+          <div>
+            <dt>centre vs mid</dt>
+            <dd>{sg((tg.bidT + tg.askT) / 2 - tg.sT, 1)} ticks</dd>
+          </div>
+        </dl>
+        <div className="qx-group">
           {sliders.map((sl) => (
             <div key={sl.id} className="qx-slider">
               <label htmlFor={sl.id}>
@@ -379,17 +386,22 @@ export default function QuoteExplorer() {
             </div>
           ))}
         </div>
-        <div className="btn-row" role="group" aria-label="Presets">
-          {PRESETS.map((p) => {
-            const on = p.v.qPos === st.qPos && p.v.gPos === st.gPos && p.v.sPos === st.sPos && p.v.aPos === st.aPos
-            return (
-              <button key={p.label} type="button" className="btn btn-sq" aria-pressed={on} onClick={() => update(p.v, () => 'Preset “' + p.label + '”')}>
-                {p.label}
-              </button>
-            )
-          })}
+        <div className="qx-group">
+          <span className="ctl-label" id="qx-presets">
+            PRESETS
+          </span>
+          <div className="btn-row" role="group" aria-labelledby="qx-presets">
+            {PRESETS.map((p) => {
+              const on = p.v.qPos === st.qPos && p.v.gPos === st.gPos && p.v.sPos === st.sPos && p.v.aPos === st.aPos
+              return (
+                <button key={p.label} type="button" className="btn btn-sq" aria-pressed={on} onClick={() => update(p.v, () => 'Preset “' + p.label + '”')}>
+                  {p.label}
+                </button>
+              )
+            })}
+          </div>
         </div>
-        <div className="qx-formulas">
+        <div className="qx-formulas qx-group">
           {formulas.map((f) => (
             <div key={f.lhs} className="qx-formula">
               <span className="lhs">{f.lhs}</span>

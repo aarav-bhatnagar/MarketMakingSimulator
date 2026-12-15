@@ -225,7 +225,12 @@ export default function Paper() {
 
         <Figure
           n={1}
-          pad={[8, 48]}
+          lead={
+            <p>
+              Everything that follows happens inside the limit order book: the queue of resting orders to buy and to sell
+              at each price. Figure 1 draws it as a surface.
+            </p>
+          }
           howTo={
             <>
               Across is price, with buyers (blue) on the left and sellers (vermilion) on the right; height is how much is
@@ -445,7 +450,13 @@ export default function Paper() {
           </div>
           <Figure
             n={2}
-            pad={[36, 24]}
+            sub={{ n: '2.1', title: 'Sample composition' }}
+            lead={
+              <p>
+                Figure 2 draws one bar for each symbol-day, read directly from the converter's statistics files, so the
+                size of the sample and the gaps between its days are visible together.
+              </p>
+            }
             howTo={
               <>
                 One bar per symbol-day, height = events that day. Hover a bar for that day's real statistics, click (or
@@ -588,6 +599,14 @@ export default function Paper() {
           </div>
           <Figure
             n={3}
+            sub={{ n: '3.1', title: 'Queue dynamics' }}
+            lead={
+              <p>
+                Figure 3 runs a small version of the queue mechanics described above. Our order waits at the best bid
+                while trades, cancels and new orders arrive, and the cancel model can be switched between its three
+                variants.
+              </p>
+            }
             howTo={
               <>
                 Each block is one waiting order and the bottom of a tower is the front of its queue. Pause the flow and
@@ -675,6 +694,13 @@ export default function Paper() {
           </div>
           <Figure
             n={4}
+            sub={{ n: '4.1', title: 'Response of the quotes to each parameter' }}
+            lead={
+              <p>
+                Figure 4 applies the two equations above to an illustrative contract. Inventory, risk aversion, the
+                forecast and its weight α each have a slider, and the quotes are recomputed on the tick grid as they move.
+              </p>
+            }
             howTo={
               <>
                 The dotted line is the mid s, dashed is the AS reservation price r, solid is r′ after the forecast, and
@@ -723,12 +749,6 @@ export default function Paper() {
                   </>,
                 ]}
               />
-              <p>
-                The model is <Term k="gbm">LightGBM</Term>, a gradient-boosted ensemble of shallow trees. Each new tree is fitted to the
-                errors the ensemble still makes, which suits a target where most of the signal lives in a few nonlinear
-                thresholds and interactions. The number of trees is chosen on held-out data, because training error keeps
-                falling long after the forecast has stopped improving.
-              </p>
               <p className="m0">
                 Every feature is computed by the same C++ code during training and during the backtest. There is no
                 second implementation that could drift out of step with the first.
@@ -776,7 +796,16 @@ export default function Paper() {
           </div>
           <Figure
             n={5}
-            pad={[36, 24]}
+            sub={{ n: '5.1', title: 'Gradient boosting' }}
+            lead={
+              <p>
+                The model is <Term k="gbm">LightGBM</Term>, a gradient-boosted ensemble of shallow trees. Each new tree is
+                fitted to the errors the ensemble still makes, which suits a target where most of the signal lives in a
+                few nonlinear thresholds and interactions. The number of trees is chosen on held-out data, because
+                training error keeps falling long after the forecast has stopped improving. Figure 5 builds a small
+                ensemble live, one tree at a time.
+              </p>
+            }
             howTo={
               <>
                 Left: grey dots are data and the blue step line is the model's current guess. Top right: the newest
@@ -800,7 +829,15 @@ export default function Paper() {
           </Figure>
           <Figure
             n={6}
-            pad={[24, 64]}
+            sub={{ n: '5.2', title: 'Expected shape of the signal' }}
+            lead={
+              <p>
+                Imbalance at the top of the book is the feature we expect to matter most, and its effect should depend on
+                the spread: with one tick between bid and ask, a thin side is close to being cleared. Figure 6 sketches
+                that expected relationship. It is a stated hypothesis, drawn before the model is trained, and will be
+                replaced by the trained model's own surface.
+              </p>
+            }
             howTo={
               <>
                 Height and colour are the predicted move (blue up, vermilion down) for each imbalance and spread. Hover
@@ -840,16 +877,10 @@ export default function Paper() {
                 is traded exactly once with the settings frozen. The Avellaneda–Stoikov baseline gets the same tuning
                 budget on the same validation day, so any difference comes from the forecast and not from extra search.
               </p>
-              <p>
-                Performance is the <Term k="sharpe">Sharpe ratio</Term> of one-minute net PnL, after fees and the exit cost of any end-of-day
-                position, annualised by √525,600. One-minute PnL is autocorrelated, so a naive standard error would be
-                too narrow. We use the stationary block <Term k="bootstrap">bootstrap</Term> of Politis and Romano, with 10,000 resamples and the
-                block length chosen by the Politis–White rule. Blocks never cross a day boundary.
-              </p>
               <p className="m0">
-                The two strategies trade the same minutes, so they are resampled in pairs, with the same blocks for both.
-                The quantity of interest is the interval on ΔSharpe, and the paired design keeps market-wide noise from
-                widening it.
+                Performance is the <Term k="sharpe">Sharpe ratio</Term> of one-minute net PnL, after fees and the exit
+                cost of any end-of-day position, annualised by √525,600. How its uncertainty is measured is set out in
+                §6.2.
               </p>
               <ForPractitioners title="Pre-registration, the tuning objective and the statistics (SPEC §7.1, §8)">
                 <ul>
@@ -898,7 +929,13 @@ export default function Paper() {
           </div>
           <Figure
             n={7}
-            pad={[36, 24]}
+            sub={{ n: '6.1', title: 'Walk-forward protocol' }}
+            lead={
+              <p>
+                Figure 7 lays the protocol out day by day for one symbol: which days train each fold's model, which day
+                tunes it, and which day it trades.
+              </p>
+            }
             howTo={
               <>
                 Columns are days, rows are folds. Blue days train the model, the hatched day tunes it, the red day is
@@ -921,7 +958,21 @@ export default function Paper() {
           </Figure>
           <Figure
             n={8}
-            pad={[24, 64]}
+            sub={{ n: '6.2', title: 'Uncertainty of the Sharpe ratio' }}
+            lead={
+              <>
+                <p>
+                  One-minute PnL is autocorrelated, so a naive standard error would be too narrow. We use the stationary
+                  block <Term k="bootstrap">bootstrap</Term> of Politis and Romano, with 10,000 resamples and the block
+                  length chosen by the Politis–White rule. Blocks never cross a day boundary.
+                </p>
+                <p>
+                  The two strategies trade the same minutes, so they are resampled in pairs, with the same blocks for
+                  both. The quantity of interest is the interval on ΔSharpe, and the paired design keeps market-wide noise
+                  from widening it. Figure 8 shows the resampling on synthetic data.
+                </p>
+              </>
+            }
             howTo={
               <>
                 Top: one minute of profit or loss per bar. Random runs of consecutive minutes are copied into a new,

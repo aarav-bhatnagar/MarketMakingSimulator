@@ -314,46 +314,55 @@ export default function WalkForward() {
           </svg>
         )}
       </div>
-      <div className="fig-controls fig-controls-rule wf-controls">
-        <div className="fig-note">
+      <div className="fig-panel">
+        <p className="fig-note">
           <b className="strong">Walk-forward protocol as specified (SPEC §7).</b> Hover a fold to preview it, click to
           select; arrow keys step folds. Schematic: cells show data roles, not results.
-        </div>
-        <div
-          role="group"
-          aria-labelledby="wf-fold-label"
-          className="wf-folds"
-          onKeyDown={(e) => {
-            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-            e.preventDefault()
-            const cur = hold ? NF - 1 : F
-            const nx = (cur + (e.key === 'ArrowRight' ? 1 : -1) + NF) % NF
-            pick(nx)
-            const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('.btn-num')
-            btns[nx]?.focus()
-          }}
-        >
-          <button
-            type="button"
-            className="btn btn-sq wf-play"
-            aria-label={playing ? 'Pause the fold-by-fold animation' : 'Play the fold-by-fold animation'}
-            onClick={() => setPlaying(!playing)}
+        </p>
+        <div className="ctl-grid">
+          <span id="wf-fold-label" className="ctl-label">
+            FOLD
+          </span>
+          <div
+            role="group"
+            aria-labelledby="wf-fold-label"
+            className="btn-row"
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+              e.preventDefault()
+              const cur = hold ? NF - 1 : F
+              const nx = (cur + (e.key === 'ArrowRight' ? 1 : -1) + NF) % NF
+              pick(nx)
+              const btns = e.currentTarget.querySelectorAll<HTMLButtonElement>('.btn-num')
+              btns[nx]?.focus()
+            }}
           >
-            {playing ? 'Pause' : 'Play'}
-          </button>
-          <span id="wf-fold-label" className="ctl-label">FOLD</span>
-          {Array.from({ length: NF }, (_, r) => (
+            {Array.from({ length: NF }, (_, r) => (
+              <button
+                key={r}
+                type="button"
+                className="btn btn-sq btn-num"
+                aria-pressed={r === F}
+                aria-label={`Show fold ${r + 1} of 8`}
+                onClick={() => pick(r)}
+              >
+                {r + 1}
+              </button>
+            ))}
+          </div>
+          <span className="ctl-label" id="wf-anim">
+            ANIMATION
+          </span>
+          <div className="btn-row" role="group" aria-labelledby="wf-anim">
             <button
-              key={r}
               type="button"
-              className="btn btn-sq btn-num"
-              aria-pressed={r === F}
-              aria-label={`Show fold ${r + 1} of 8`}
-              onClick={() => pick(r)}
+              className="btn btn-sq btn-ghost"
+              aria-label={playing ? 'Pause the fold-by-fold animation' : 'Play the fold-by-fold animation'}
+              onClick={() => setPlaying(!playing)}
             >
-              {r + 1}
+              {playing ? 'Pause' : 'Play'}
             </button>
-          ))}
+          </div>
         </div>
       </div>
     </div>

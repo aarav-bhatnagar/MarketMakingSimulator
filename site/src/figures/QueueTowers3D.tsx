@@ -650,58 +650,80 @@ export default function QueueTowers3D() {
         />
         <CanvasTip tip={tip} width={W} height={H} />
       </div>
-      <div className="readouts" aria-live="polite">
-        <span>
-          Volume ahead of our order: <b>{ahead === null ? 'filled' : ahead + ' lots'}</b>
-        </span>
-        <span>
-          Cancel model: <b>{model}</b>
-        </span>
-        <span>
-          Order flow: <b>{auto ? 'random (playing)' : 'paused, step by hand'}</b>
-        </span>
-      </div>
-      <p className="change-line" aria-live="polite">
-        <span className="k">WHAT JUST HAPPENED</span>
-        {change}
-      </p>
-      <div className="ctl-row">
-        <span className="ctl-label">SEND ONE EVENT TO BID 1</span>
-        <div className="btn-row">
-          <button type="button" className="btn btn-sq" onClick={() => stepEvent('trade')}>
-            Market sell
-          </button>
-          <button type="button" className="btn btn-sq" onClick={() => stepEvent('cancel')}>
-            Cancel
-          </button>
-          <button type="button" className="btn btn-sq" onClick={() => stepEvent('add')}>
-            New order
-          </button>
-        </div>
-      </div>
-      <div className="ctl-row">
-        <span className="ctl-label" id="qt-model">
-          CANCEL MODEL (SPEC §5)
-        </span>
-        <div role="group" aria-labelledby="qt-model" className="seg-group">
-          {MODELS.map((m) => (
-            <button
-              key={m.k}
-              type="button"
-              className="btn btn-seg btn-sm"
-              aria-pressed={model === m.k}
-              onClick={() => chooseModel(m.k)}
-            >
-              {m.label} <span className="small">({m.note})</span>
+      <div className="fig-panel">
+        <dl className="readouts" aria-live="polite">
+          <div>
+            <dt>Volume ahead of us</dt>
+            <dd>{ahead === null ? 'filled' : ahead + ' lots'}</dd>
+          </div>
+          <div>
+            <dt>Cancel model</dt>
+            <dd>{model}</dd>
+          </div>
+          <div>
+            <dt>Order flow</dt>
+            <dd>{auto ? 'random, playing' : 'paused, by hand'}</dd>
+          </div>
+        </dl>
+        <p className="change-line" aria-live="polite">
+          <span className="k">WHAT JUST HAPPENED</span>
+          {change}
+        </p>
+        <div className="ctl-grid">
+          <span className="ctl-label" id="qt-send">
+            SEND ONE EVENT TO BID 1
+          </span>
+          <div className="btn-row" role="group" aria-labelledby="qt-send">
+            <button type="button" className="btn btn-sq" onClick={() => stepEvent('trade')}>
+              Market sell
             </button>
-          ))}
+            <button type="button" className="btn btn-sq" onClick={() => stepEvent('cancel')}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-sq" onClick={() => stepEvent('add')}>
+              New order
+            </button>
+          </div>
+          <span className="ctl-label" id="qt-model">
+            CANCEL MODEL (SPEC §5)
+          </span>
+          <div role="group" aria-labelledby="qt-model" className="seg-group">
+            {MODELS.map((m) => (
+              <button
+                key={m.k}
+                type="button"
+                className="btn btn-seg btn-sm"
+                aria-pressed={model === m.k}
+                onClick={() => chooseModel(m.k)}
+              >
+                {m.label} <span className="small">({m.note})</span>
+              </button>
+            ))}
+          </div>
+          <span className="ctl-label" id="qt-flow">
+            ORDER FLOW
+          </span>
+          <div className="btn-row" role="group" aria-labelledby="qt-flow">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              aria-pressed={!auto}
+              onClick={() => {
+                setAuto(!auto)
+                getSim().auto = !auto
+              }}
+            >
+              {auto ? 'Pause flow' : 'Play flow'}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={restart}>
+              Restart
+            </button>
+          </div>
         </div>
-      </div>
-      <div className="fig-controls fig-controls-rule">
         <div className="fig-note">
           <span className="strong">Illustrative simulation of price-time priority.</span> Each block is one resting
           order; height is proportional to size; the front of each queue is at the bottom. Hover a block for its place
-          in line.{' '}
+          in line.
           <span className="swatches">
             <span>
               <i className="sw" style={{ background: lit(216, 56, 57) }} />
@@ -717,25 +739,9 @@ export default function QueueTowers3D() {
             </span>
           </span>
         </div>
-        <div className="btn-row">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            aria-pressed={!auto}
-            onClick={() => {
-              setAuto(!auto)
-              getSim().auto = !auto
-            }}
-          >
-            {auto ? 'Pause flow' : 'Play flow'}
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={restart}>
-            Restart
-          </button>
+        <div className="fig-bar">
+          <ViewControls moved={orbit.moved} onReset={orbit.reset} />
         </div>
-      </div>
-      <div className="fig-controls">
-        <ViewControls moved={orbit.moved} onReset={orbit.reset} />
       </div>
     </div>
   )

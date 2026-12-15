@@ -6,40 +6,58 @@ interface FigureProps {
   n: number
   caption: ReactNode
   children: ReactNode
-  /** Vertical padding (px) above / below, as in the mockup's figure blocks. */
-  pad?: [number, number]
+  /** Optional subsection number and heading set above the figure (e.g. "5.1"). */
+  sub?: { n: string; title: string }
+  /** Lead text that introduces the figure; one or more <p>. */
+  lead?: ReactNode
   /** One line on how to read the figure, for readers new to the subject. */
   howTo?: ReactNode
   /** The one-line takeaway. */
   takeaway?: ReactNode
 }
 
-/** A numbered figure: ruled frame, then a "Figure n." caption. */
-export function Figure({ id, n, caption, children, pad = [36, 64], howTo, takeaway }: FigureProps) {
+/**
+ * One figure block: lead text, then the ruled frame (figure + its controls),
+ * then "How to read it", the takeaway and the "Figure n." caption. All spacing
+ * comes from the scale in index.css.
+ */
+export function Figure({ id, n, caption, children, sub, lead, howTo, takeaway }: FigureProps) {
+  const hid = sub ? `fig-${n}-h` : undefined
   return (
-    <figure id={id} className="figure wrap" style={{ paddingTop: pad[0], paddingBottom: pad[1] }}>
-      <div className="figure-frame">{children}</div>
-      {(howTo || takeaway) && (
-        <div className="fig-howto">
-          {howTo && (
-            <p>
-              <b>How to read it.</b> {howTo}
-            </p>
+    <div id={id} className="fig-block wrap" role={sub ? 'region' : undefined} aria-labelledby={hid}>
+      {(sub || lead) && (
+        <div className="fig-lead">
+          {sub && (
+            <h3 id={hid} className="sub-h">
+              <span className="sub-n">{sub.n}</span> {sub.title}
+            </h3>
           )}
-          {takeaway && (
-            <p>
-              <b>Takeaway.</b> {takeaway}
-            </p>
-          )}
+          {lead}
         </div>
       )}
-      <figcaption className="figure-caption">
-        <b>Figure {n}.</b> {caption}
-      </figcaption>
-    </figure>
+      <figure className="figure">
+        <div className="figure-frame">{children}</div>
+        {(howTo || takeaway) && (
+          <div className="fig-howto">
+            {howTo && (
+              <p>
+                <b>How to read it.</b> {howTo}
+              </p>
+            )}
+            {takeaway && (
+              <p>
+                <b>Takeaway.</b> {takeaway}
+              </p>
+            )}
+          </div>
+        )}
+        <figcaption className="figure-caption">
+          <b>Figure {n}.</b> {caption}
+        </figcaption>
+      </figure>
+    </div>
   )
 }
-
 interface LazyProps {
   /** An element of a React.lazy component; its chunk loads when first rendered. */
   children: ReactNode

@@ -463,33 +463,37 @@ export default function ImbalanceSurface3D() {
         />
         <CanvasTip tip={tip} width={W} height={H} toPercent={toPercent} />
       </div>
-      <div className="ctl-row">
-        <label htmlFor="imb-spread" className="ctl-label">
-          SECTION AT SPREAD
-        </label>
-        <input
-          id="imb-spread"
-          className="range"
-          type="range"
-          min={1}
-          max={8}
-          step={0.5}
-          value={pinS ?? 1}
-          aria-valuetext={pinS === null ? 'sweeping automatically' : pinS + ' ticks'}
-          onChange={(e) => setPinS(Number(e.target.value))}
-        />
-        <output htmlFor="imb-spread" className="mono gb-val">
-          {pinS === null ? 'sweep' : pinS.toFixed(1) + ' ticks'}
-        </output>
-        <button type="button" className="btn btn-sq btn-sm" aria-pressed={pinS === null} onClick={() => setPinS(null)}>
-          Auto sweep
-        </button>
-        <button type="button" className="btn btn-ghost btn-sm" aria-pressed={still} onClick={() => setStill(!still)}>
-          {still ? 'Resume motion' : 'Pause motion'}
-        </button>
-      </div>
-      <div className="fig-controls">
-        <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover to read the prediction'} />
+      <div className="fig-panel">
+        <div className="ctl-grid">
+          <label htmlFor="imb-spread" className="ctl-label">
+            SECTION AT SPREAD
+          </label>
+          <div className="ctl-inline">
+            <input
+              id="imb-spread"
+              className="range"
+              type="range"
+              min={1}
+              max={8}
+              step={0.5}
+              value={pinS ?? 1}
+              aria-valuetext={pinS === null ? 'sweeping automatically' : pinS + ' ticks'}
+              onChange={(e) => setPinS(Number(e.target.value))}
+            />
+            <output htmlFor="imb-spread" className="mono gb-val">
+              {pinS === null ? 'sweep' : pinS.toFixed(1) + ' ticks'}
+            </output>
+            <button type="button" className="btn btn-sq btn-sm" aria-pressed={pinS === null} onClick={() => setPinS(null)}>
+              Auto sweep
+            </button>
+          </div>
+        </div>
+        <div className="fig-bar">
+          <ViewControls moved={orbit.moved} onReset={orbit.reset} extra={' · hover to read the prediction'} />
+          <button type="button" className="btn btn-ghost" aria-pressed={still} onClick={() => setStill(!still)}>
+            {still ? 'Resume motion' : 'Pause motion'}
+          </button>
+        </div>
       </div>
       <div className="fig-foot">
         <div>

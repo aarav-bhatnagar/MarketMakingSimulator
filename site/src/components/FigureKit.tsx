@@ -17,7 +17,7 @@ export function CanvasTip({
   if (!tip) return null
   const pos = toPercent ? toPercent(tip.x, tip.y) : { left: (100 * tip.x) / width, top: (100 * tip.y) / height }
   const { left, top } = pos
-  const flip = left > 62
+  const flip = left > 50
   const below = top < 22
   return (
     <div
