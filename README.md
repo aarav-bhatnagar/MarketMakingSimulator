@@ -1,6 +1,6 @@
 # ML-Enhanced Market Making Simulator
 
-### 👉 **[Read the interactive write-up →](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)**
+**[Read the interactive write-up](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)**
 
 [![Site](https://img.shields.io/badge/site-live-2b6cb0)](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)
 [![Deploy](https://github.com/aarav-bhatnagar/MarketMakingSimulator/actions/workflows/pages.yml/badge.svg)](https://github.com/aarav-bhatnagar/MarketMakingSimulator/actions/workflows/pages.yml)
@@ -30,7 +30,7 @@ Numbers are filled only from logged, reproducible runs. See [docs/PROJECT.md §1
 
 | Read this | For |
 |---|---|
-| 🌐 [**Project site**](https://aarav-bhatnagar.github.io/MarketMakingSimulator/) | **Start here.** Interactive explanation of the method and results |
+| [**Project site**](https://aarav-bhatnagar.github.io/MarketMakingSimulator/) | **Start here.** Interactive explanation of the method and results |
 | [docs/PROJECT.md](docs/PROJECT.md) | Design and evaluation report: decisions, testing, performance, results with run IDs |
 | [docs/RESEARCH.md](docs/RESEARCH.md) | Quant research note: hypothesis, features, how LightGBM is used |
 | [SPEC.md](SPEC.md) | Technical specification: data formats, execution model, validation protocol, milestones |
