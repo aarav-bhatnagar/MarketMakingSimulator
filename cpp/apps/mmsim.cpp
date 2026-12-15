@@ -4,21 +4,16 @@
 // pnl_1min.csv, fills.csv, summary.json.
 //
 // usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME]
-//              [--set /json/pointer=value]...
+//              [--sig FILE] [--set /json/pointer=value]...
 //   --minutes N : only the first N minutes of the day's local time (warm-up included)
+//   --sig FILE  : .sig of the same day and symbol (AS + ML); required when alpha or beta != 0
 //   --set       : override a config value, e.g. --set /as/gamma=0.01 (value parsed as JSON)
 //
 // Arms (SPEC §8): "as" (the baseline), "flat" (no trading control) and "fill_matched"
 // (AS with both quotes widened by extra_half_spread_ticks, bisected until its maker
 // fill count matches fill_matched.target_fills).
 //
-// Timeline of a day: decisions, sigma samples and touch samples happen on a local-time
-// grid T = k * decision_ms, each with the state after every event with local_ts <= T
-// (orders decided at T reach the exchange at T + latency). The first warmup_min minutes
-// (end rounded up to a whole UTC minute) fit k from market prints and the A1-N4 order
-// size from the median touch; quoting and the 1-min mark-to-mid series start flat at the
-// warm-up end. Quoting stops 1 s before the last event (begin_liquidation), then
-// liquidate() exits the position (A1-S9), booked in the last series sample.
+// The day loop itself (timeline, warm-up, liquidation) is run_day in mmsim/backtest.hpp.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -30,6 +25,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <cstring>
 #include <vector>
 
@@ -37,9 +33,9 @@
 
 #include "app_util.hpp"
 #include "sha256.hpp"
+#include "mmsim/backtest.hpp"
 #include "mmsim/event_reader.hpp"
-#include "mmsim/exec_sim.hpp"
-#include "mmsim/strategy_as.hpp"
+#include "mmsim/sig_file.hpp"
 #include "mmsim/version.hpp"
 
 using namespace mmsim;
@@ -48,7 +44,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr Ts kMin = 60'000'000;
+constexpr Ts kMin = kMinuteUs;
 
 json default_config() {
     return json{
@@ -90,12 +86,9 @@ json default_config() {
         {"fill_matched", {{"target_fills", 0}, {"max_iter", 12}, {"max_extra_ticks", 4096.0}}}};
 }
 
-struct RunCfg {
+struct RunCfg : DayConfig {
     std::string name, arm;
     std::uint64_t seed = 1;
-    Ts warmup_us = 30 * kMin, step_us = 100'000, pnl_us = kMin, adverse_us = 1'000'000;
-    ExecConfig exec;
-    AsConfig as;
     std::uint64_t target_fills = 0;
     int fm_max_iter = 12;
     double fm_max_extra = 4096.0;
@@ -172,255 +165,6 @@ bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
     return true;
 }
 
-struct FillRow {
-    Ts local_ts, exch_ts;
-    OrderId id;
-    Px px;
-    Qty qty;
-    double fee;
-    double mid;        // exchange mid (ticks) just before the filling event
-    double mid_after;  // mid at the first grid time >= local_ts + adverse horizon
-    Qty pos_after;
-    Side side;
-    FillSource src;
-};
-
-struct DayResult {
-    KFit kfit;
-    double mid_start = 0;
-    double k_used = 0, median_touch = 0, var_at_start = 0, var_sum = 0;
-    std::uint64_t var_n = 0;
-    Qty size = 0, q_max = 0;
-    bool started = false;
-    Ts start_ts = 0, end_ts = 0;
-    double eq_start = 0, eq_pre_eod = 0, eq_final = 0;
-    Qty pos_pre_eod = 0;
-    std::uint64_t maker_fills = 0, decisions = 0, guard_blocks = 0, quotes_placed = 0, side_off_minutes = 0;
-    Qty maker_qty = 0;
-    double spread_capture = 0, adverse = 0, maker_fees = 0, liq_cost = 0, liq_fees = 0;
-    ExecStats st;
-    L3SynthStats ss;
-    Portfolio pf{1.0, 1.0, 0};
-    bool ledger_ok = false, engine_ok = false, qmax_ok = false;
-    double wall_s = 0;
-};
-
-DayResult run_day(const RunCfg& rc, const EvtHeader& hdr, std::span<const Event> ev, const std::vector<GapRange>& gaps,
-                  double extra, bool flat, std::vector<FillRow>& fills) {
-    DayResult R;
-    const auto w0 = std::chrono::steady_clock::now();
-    ExecConfig ec = rc.exec;
-    ec.tick_size = hdr.tick_size;
-    ec.lot_size = hdr.lot_size;
-    ec.day = hdr.date;
-    ec.series_reserve = 2048;
-    // The AS strategy enforces |q| <= q_max itself (worst case incl. in-flight orders);
-    // ExecSim's own limit is left as a backstop at its default.
-    auto sim = std::make_unique<ExecSim>(ec);
-    sim->reset_day(hdr.date, gaps);
-
-    AsConfig ac = rc.as;
-    ac.extra_half_spread_ticks = extra;
-    AsStrategy strat(ac);
-    SigmaEwma sigma(ac.sigma_half_life_s);
-    KCalibrator kc;
-    TouchMedian touch(static_cast<std::size_t>(2 * rc.warmup_us / rc.step_us + 16));
-    fills.clear();
-    fills.reserve(1u << 18);
-
-    const Ts first_ts = ev.front().local_ts_us;
-    const Ts warm_end = ((first_ts + rc.warmup_us + kMin - 1) / kMin) * kMin;
-    Ts next_T = ((first_ts + rc.step_us - 1) / rc.step_us) * rc.step_us;
-    Ts next_sample = 0;
-    Ts cur_group = first_ts;
-    bool group_mid = false;
-    bool quoting = false;
-    Px last_bb = kNoBid, last_ba = kNoAsk;
-    std::size_t pend = 0;  // first fill without mid_after
-    OrderId live_id[2] = {0, 0};
-    Px live_px[2] = {0, 0};
-    Ts live_ts[2] = {0, 0};
-    double mid_before = std::numeric_limits<double>::quiet_NaN();
-    Qty led_pos = 0;
-    std::int64_t led_cash = 0;
-    double led_fees = 0;
-    std::uint64_t consistency_fail = 0;
-
-    auto handle_reports = [&]() {
-        for (const ExecReport& r : sim->reports()) {
-            const int si = r.side == Side::Bid ? 0 : 1;
-            if (r.type == ReportType::Fill) {
-                led_pos += r.side == Side::Bid ? r.qty : -r.qty;
-                led_cash += (r.side == Side::Bid ? -1 : 1) * static_cast<std::int64_t>(r.px) * r.qty;
-                led_fees += r.fee;
-                fills.push_back(FillRow{r.local_ts, r.exch_ts, r.id, r.px, r.qty, r.fee, mid_before,
-                                        std::numeric_limits<double>::quiet_NaN(), led_pos, r.side, r.source});
-                if (r.remaining == 0 && live_id[si] == r.id) live_id[si] = 0;
-            } else if (live_id[si] == r.id) {
-                live_id[si] = 0;
-            }
-        }
-    };
-
-    auto on_grid = [&](Ts T) {
-        const Px bb = sim->exch_best_bid(), ba = sim->exch_best_ask();
-        const bool valid = bb != kNoBid && ba != kNoAsk && bb < ba && !sim->in_gap();
-        const double mid = 0.5 * (static_cast<double>(bb) + static_cast<double>(ba));
-        if (valid) {
-            last_bb = bb;
-            last_ba = ba;
-        }
-        sigma.on_sample(T, mid, valid);
-        const double mark = 0.5 * (static_cast<double>(last_bb) + static_cast<double>(last_ba));
-        while (pend < fills.size() && fills[pend].local_ts + rc.adverse_us <= T) fills[pend++].mid_after = mark;
-        if (!quoting) {
-            if (valid) {
-                touch.add(sim->synth().phantom_qty(Side::Bid, bb));
-                touch.add(sim->synth().phantom_qty(Side::Ask, ba));
-            }
-            if (T < warm_end || !valid) return;
-            // end of warm-up: per-day k and order size, then quote from flat
-            R.kfit = kc.fit(static_cast<double>(T - first_ts) * 1e-6, ac.k_min_count, ac.k_fit_max_ticks);
-            R.k_used = ac.k_default;
-            if (ac.calibrate_k && R.kfit.ok) R.k_used = std::clamp(R.kfit.k, ac.k_min, ac.k_max);
-            strat.set_k(R.k_used);
-            R.median_touch = touch.median();
-            strat.set_order_size(as_order_size(ac.order_notional, mid, hdr.tick_size, hdr.lot_size, R.median_touch,
-                                               ac.touch_cap_frac));
-            R.size = strat.order_size();
-            R.q_max = strat.q_max_lots();
-            R.var_at_start = sigma.var_per_s();
-            R.mid_start = mid;
-            quoting = true;
-            R.started = true;
-            R.start_ts = T;
-            R.eq_start = sim->portfolio().equity_mid(bb, ba);
-            sim->portfolio().sample(T, bb, ba);
-            next_sample = T + rc.pnl_us;
-        } else if (T >= next_sample) {
-            sim->portfolio().sample(T, last_bb, last_ba);
-            if (!sim->consistent()) ++consistency_fail;
-            next_sample += rc.pnl_us;
-        }
-        // End of day (A1-S9): stop quoting 1 s before the last event, so that the closing
-        // cancels go through the cancel latency while events are still replayed.
-        if (quoting && T >= ev.back().local_ts_us - 1'000'000) {
-            if (!sim->liquidating()) sim->begin_liquidation(T);
-            live_id[0] = live_id[1] = 0;
-            return;
-        }
-        if (sim->in_gap()) {
-            live_id[0] = live_id[1] = 0;  // ExecSim cancelled them
-            return;
-        }
-        if (!valid || flat) return;
-        ++R.decisions;
-        R.var_sum += sigma.var_per_s();
-        ++R.var_n;
-        const Qty pos = sim->portfolio().position();
-        const double signal_ticks = 0.0;  // ML hook: latest .sig value visible at T (M8)
-        const QuoteTarget tg = strat.target(mid, bb, ba, sigma.var_per_s(), pos, signal_ticks);
-        for (int si = 0; si < 2; ++si) {
-            const Side side = si == 0 ? Side::Bid : Side::Ask;
-            const bool want = si == 0 ? tg.bid_on : tg.ask_on;
-            const Px px = si == 0 ? tg.bid : tg.ask;
-            const SideAction act = strat.side_action(want, px, live_id[si] != 0, live_px[si], live_ts[si], T);
-            if (act == SideAction::None || act == SideAction::Keep) continue;
-            if (act == SideAction::Cancel || act == SideAction::Replace) {
-                sim->cancel(T, live_id[si]);
-                live_id[si] = 0;
-            }
-            if (act == SideAction::Cancel) continue;
-            // hard limit, worst case: every working order on this side (incl. cancels in
-            // flight, which can still fill) plus the new one
-            const Qty exposure = side == Side::Bid ? pos : -pos;
-            if (exposure + sim->working_qty(side) + strat.order_size() > strat.q_max_lots()) {
-                ++R.guard_blocks;
-                continue;
-            }
-            const SubmitResult sr = sim->submit(T, side, px, strat.order_size());
-            if (sr.id != 0) {
-                live_id[si] = sr.id;
-                live_px[si] = px;
-                live_ts[si] = T;
-                ++R.quotes_placed;
-            }
-        }
-    };
-
-    for_each_trades_first(ev, [&](const Event& e) {
-        if (e.local_ts_us != cur_group) {
-            while (next_T < e.local_ts_us) {
-                on_grid(next_T);
-                next_T += rc.step_us;
-            }
-            cur_group = e.local_ts_us;
-            group_mid = false;
-        }
-        // Exchange mid before this local_ts group (trades come first in a group): the
-        // reference for k calibration prints and for our fills' spread capture.
-        if (!group_mid && ((!quoting && e.is_trade()) || sim->live_orders() > 0)) {
-            group_mid = true;
-            const Px bb = sim->exch_best_bid(), ba = sim->exch_best_ask();
-            const bool ok = bb != kNoBid && ba != kNoAsk && bb < ba && !sim->in_gap();
-            mid_before = ok ? 0.5 * (static_cast<double>(bb) + static_cast<double>(ba))
-                            : std::numeric_limits<double>::quiet_NaN();
-        }
-        if (!quoting && e.is_trade()) kc.add(e.price_ticks, mid_before);
-        sim->on_event(e);
-        if (!sim->reports().empty()) handle_reports();
-    });
-
-    // End of day (A1-S9): liquidate at the last event, booked in the final sample.
-    const Ts t_end = ev.back().local_ts_us;
-    R.end_ts = t_end;
-    {
-        const Px bb = sim->exch_best_bid(), ba = sim->exch_best_ask();
-        if (bb != kNoBid && ba != kNoAsk && bb < ba) {
-            last_bb = bb;
-            last_ba = ba;
-        }
-    }
-    const double final_mid = 0.5 * (static_cast<double>(last_bb) + static_cast<double>(last_ba));
-    for (; pend < fills.size(); ++pend) fills[pend].mid_after = final_mid;
-    R.eq_pre_eod = sim->portfolio().equity_mid(last_bb, last_ba);
-    R.pos_pre_eod = sim->portfolio().position();
-    mid_before = final_mid;
-    sim->liquidate(t_end);
-    handle_reports();
-    for (; pend < fills.size(); ++pend) fills[pend].mid_after = final_mid;
-    if (R.started) sim->portfolio().sample(t_end, last_bb, last_ba);
-    R.eq_final = sim->portfolio().equity_mid(last_bb, last_ba);
-
-    // Decomposition from the fill rows (quote currency):
-    // pnl = spread_capture + inventory_pnl - maker_fees - (liq_cost + liq_fees)
-    const double unit = hdr.tick_size * hdr.lot_size;
-    for (const FillRow& f : fills) {
-        const double sgn = f.side == Side::Bid ? 1.0 : -1.0;
-        const double edge = sgn * (f.mid - static_cast<double>(f.px)) * static_cast<double>(f.qty) * unit;
-        if (f.src == FillSource::Liquidation) {
-            R.liq_cost -= edge;
-            R.liq_fees += f.fee;
-        } else {
-            ++R.maker_fills;
-            R.maker_qty += f.qty;
-            R.spread_capture += edge;
-            R.adverse += sgn * (f.mid_after - f.mid) * static_cast<double>(f.qty) * unit;
-            R.maker_fees += f.fee;
-        }
-    }
-    R.st = sim->stats();
-    R.ss = sim->synth_stats();
-    R.pf = sim->portfolio();
-    R.ledger_ok = led_pos == R.pf.position() && led_cash == R.pf.cash_ticks_lots() &&
-                  std::fabs(led_fees - R.pf.fees()) < 1e-9 * (1.0 + std::fabs(R.pf.fees()));
-    R.engine_ok = sim->consistent() && consistency_fail == 0 && R.st.engine_errors == 0 &&
-                  R.st.ineligible_fills == 0 && R.ss.engine_errors == 0;
-    R.qmax_ok = !R.started || R.pf.max_abs_position() <= R.q_max;
-    R.wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
-    return R;
-}
-
 std::string run_cmd(const char* cmd) {
     std::string out;
 #ifdef _WIN32
@@ -478,7 +222,8 @@ std::string utc_stamp(const char* fmt) {
     return b;
 }
 
-json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, std::size_t n_events, double extra) {
+json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, std::size_t n_events, double extra,
+                  double wall_s) {
     const auto& s = R.pf.series();
     std::vector<double> d;
     for (std::size_t i = 1; i < s.size(); ++i) d.push_back(s[i].equity - s[i - 1].equity);
@@ -498,7 +243,7 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
         {"date", hdr.date},
         {"arm", rc.arm},
         {"events", n_events},
-        {"wall_s", R.wall_s},
+        {"wall_s", wall_s},
         {"started", R.started},
         {"start_ts_us", R.start_ts},
         {"end_ts_us", R.end_ts},
@@ -544,6 +289,7 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
           {"sharpe_annualised_day", sd > 0 ? mean / sd * std::sqrt(525600.0) : 0.0}}},
         {"orders",
          {{"decisions", R.decisions},
+          {"decisions_with_signal", R.signal_decisions},
           {"placed", R.quotes_placed},
           {"guard_blocks_qmax", R.guard_blocks},
           {"submits", st.submits},
@@ -573,12 +319,12 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr,
-                     "usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME] [--set /ptr=json]...\n");
+                     "usage: mmsim <config.json> <file.evt> [--minutes N] [--out DIR] [--name NAME] [--sig FILE] [--set /ptr=json]...\n");
         return 2;
     }
     const std::string cfg_path = argv[1], evt_path = argv[2];
     long long minutes = 0;
-    std::string out_root = "results/runs", name_override;
+    std::string out_root = "results/runs", name_override, sig_path;
     std::vector<std::pair<std::string, std::string>> sets;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
@@ -590,6 +336,7 @@ int main(int argc, char** argv) {
         if (a == "--minutes") minutes = app::parse_ll(v.c_str(), "minutes");
         else if (a == "--out") out_root = v;
         else if (a == "--name") name_override = v;
+        else if (a == "--sig") sig_path = v;
         else if (a == "--set") {
             const auto eq = v.find('=');
             if (eq == std::string::npos || v.empty() || v[0] != '/') {
@@ -668,6 +415,20 @@ int main(int argc, char** argv) {
     std::vector<GapRange> gaps;
     find_reconnect_gaps(ev, gaps);
 
+    SigStream sig_stream;
+    SigStream* sig = nullptr;
+    if (!sig_path.empty()) {
+        if (!load_sig_file(sig_path, rc.exec.latency.model_us, hdr.date,
+                           std::string_view(hdr.symbol, strnlen(hdr.symbol, sizeof hdr.symbol)), sig_stream, err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        sig = &sig_stream;
+    } else if (rc.as.alpha != 0 || rc.as.beta != 0) {
+        std::fprintf(stderr, "as.alpha / as.beta are non-zero but no --sig was given\n");
+        return 2;
+    }
+
     // Run the arm.
     std::vector<FillRow> fills;
     double extra = rc.as.extra_half_spread_ticks;
@@ -680,7 +441,7 @@ int main(int argc, char** argv) {
         }
         // Fill count falls as the quotes widen: bracket, then bisect; keep the closest.
         auto run_at = [&](double x) {
-            DayResult r = run_day(rc, hdr, ev, gaps, x, false, fills);
+            DayResult r = run_day(rc, hdr, ev, gaps, x, false, sig, fills);
             fm_log.push_back({{"extra_half_spread_ticks", x}, {"fills", r.maker_fills}});
             return r.maker_fills;
         };
@@ -706,7 +467,9 @@ int main(int argc, char** argv) {
         }
         extra = best;
     }
-    R = run_day(rc, hdr, ev, gaps, extra, rc.arm == "flat", fills);
+    const auto w0 = std::chrono::steady_clock::now();
+    R = run_day(rc, hdr, ev, gaps, extra, rc.arm == "flat", sig, fills);
+    const double wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
 
     // Run directory.
     const std::string sym(hdr.symbol, strnlen(hdr.symbol, sizeof hdr.symbol));
@@ -732,6 +495,11 @@ int main(int argc, char** argv) {
               {"minutes_limit", minutes},
               {"inputs",
                {{"evt", {{"path", fs::absolute(evt_path).string()}, {"bytes", fs::file_size(evt_path, ec)}, {"sha256", evt_hash}}}}}};
+    if (sig)
+        meta["inputs"]["sig"] = {{"path", fs::absolute(sig_path).string()},
+                                 {"sha256", app::sha256_file(sig_path)},
+                                 {"model_id", std::string(sig_stream.meta().model_id)},
+                                 {"model_latency_us", sig_stream.latency_us()}};
     {
         // Converter sidecar: its own hash and the raw-input fingerprints it records.
         fs::path sc = fs::path(evt_path);
@@ -771,14 +539,14 @@ int main(int argc, char** argv) {
             o << b;
         }
     }
-    json summ = summary_json(rc, hdr, R, ev.size(), extra);
+    json summ = summary_json(rc, hdr, R, ev.size(), extra, wall_s);
     summ["run_id"] = dir.filename().string();
     if (rc.arm == "fill_matched") summ["fill_matched"] = {{"target_fills", rc.target_fills}, {"search", fm_log}};
     std::ofstream(dir / "summary.json") << summ.dump(2) << '\n';
 
     const json& p = summ["pnl"];
     std::printf("mmsim %s  %s %u  arm=%s  events=%zu  wall=%.1fs\n", summ["run_id"].get<std::string>().c_str(), sym.c_str(),
-                hdr.date, rc.arm.c_str(), ev.size(), R.wall_s);
+                hdr.date, rc.arm.c_str(), ev.size(), wall_s);
     std::printf("k=%.3f/tick (fit %s, %d pts, %llu prints)  sigma=%.2f ticks/sqrt(s)  size=%lld lots (%.4f of median touch %.0f)  q_max=%lld\n",
                 R.k_used, R.kfit.ok ? "ok" : "fallback", R.kfit.points, (unsigned long long)R.kfit.n_prints,
                 std::sqrt(R.var_at_start), (long long)R.size, R.median_touch > 0 ? R.size / R.median_touch : 0.0,

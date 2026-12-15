@@ -305,6 +305,11 @@ Full suite: 92 cases, 0 failures. ASan was not run because it is not installed o
 - statistics checked against known cases;
 - a log of `backtest-auditor` findings and how each was resolved.
 
+**M11 tests (browser simulator):**
+- **doctest** (`cpp/tests/test_backtest.cpp`, 3 cases): determinism, the trace not affecting the run, signal use (α = 0, stale, no lookahead), refusal of corrupt slices.
+- **Node** (`npm --prefix site run test:sim`): the decoded slice has the SHA-256 of the original `.evt` records; repeated runs and a fresh instance give identical bytes; position, cash, fees and PnL rebuilt from the fill rows match the engine; invalid input is refused. With `--native DIR` it compares native `mmsim` run directories: 22 summary values bit-equal and every `fills.csv` row equal in four configurations, one with the signal (α = 1).
+- **Headless Chrome**: runs through the Web Worker at 1440 and 390 px in both themes, with the same numbers as native.
+
 ## 10. Performance engineering
 **M2 L2 replay: preliminary numbers.** Measured on a machine that was *not* idle, so these are not headline-grade.
 - Over all 24 days (2.66B events), `apply` with I/O excluded runs at a median **94.1M events/s**, and per-file rates vary from 65 to 167M/s.
@@ -412,6 +417,11 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | M5: warm-up end = first event + 30 min, rounded up to a whole UTC minute; the 1-min series starts there flat | Start at exactly t0 + 30 min | Minute-aligned series line up across days and arms (paired bootstrap). |
 | 2026-12-15 | M5: input hash = full-file SHA-256, cached in `<file>.evt.sha256` (size + mtime key) | xxhash; hash on every run | hashlib-checkable (verified against Python on the stats sidecar); a 2.7 GB day is hashed once. |
 | 2026-12-15 | M5: fill-matched arm = bisection on an extra half-spread over whole-day reruns, keeping the closest fill count | Scale δ multiplicatively | An additive widening stays meaningful when δ is near zero; each rerun is deterministic. |
+| 2026-12-15 | M11: the day loop moved from `mmsim.cpp` to the core (`backtest.hpp/.cpp`, `run_day`), used by `mmsim` and the WebAssembly build | A second loop for the browser | One implementation cannot drift. On a 16-minute slice of BTC 2025-03-01, fills, 1-min series and every summary value are identical before and after the move in three configurations. |
+| 2026-12-15 | M11: `run_day` accepts a `.sig` stream (`mmsim --sig FILE`): α·ŝ·s with the §3.2 visibility and freshness rules; `mmsim` refuses α or β ≠ 0 without one | Leave the hook at 0 until M7/M8 | The browser control for α needs it. Tested for α = 0 nesting AS exactly, stale values falling back to AS, and no lookahead. Not yet reviewed by `backtest-auditor`. |
+| 2026-12-15 | M11: commit the built `mmsim.wasm` and `mmsim.mjs` (about 143 kB), built by `scripts/build_wasm.sh` with Emscripten pinned to 7.0.5 | Install Emscripten in the Pages workflow | Simpler: the workflow needs no 700 MB toolchain. The cost is that the files must be rebuilt by hand when the core changes; `npm --prefix site run test:sim` compares them with native runs. |
+| 2026-12-15 | M11: the market slice is gitignored (`site/public/sim/`) and not published, pending a decision | Commit the 2.7 MB slice | The [Tardis terms](https://docs.tardis.dev/legal/terms-of-service) cover sample data. Clause 9.2 forbids making Data or Manipulated Data available to others, or offering functionality that uses them (a backtesting platform is named); reformatted or filtered data is not Derived Data. Without the slice, §8 of the site describes the simulator and how to run it locally. Options: written permission, another data source, or a synthetic slice. |
+| 2026-12-15 | M11: slice = first 16 minutes of BTCUSDT 2025-03-01 (dev day d4), every event, 5-minute warm-up | 2024-12-01; a mid-day slice; dropping far levels | d4 is the only dev day with a signal from a model that did not train or stop on it (train d1-d2, validate d3). Starting at midnight uses the real opening snapshot and equals `mmsim --minutes 16`, so native runs are directly comparable. The warm-up is shorter than the study's 30 minutes. |
 
 ## 14. Timeline
 
@@ -426,6 +436,7 @@ Known from the design, and to be expanded with evidence:
 | M4 Execution sim | 2026-12-15 | (uncommitted) | latency/fees/portfolio/exec_sim, 92 test cases pass; 1 h BTC d1 smoke run: 2,441 fills, ledger and engine checks OK |
 | M4 perf + audit fixes | 2026-12-15 | f9d6b0f | L3 replay 0.16M → 4.46M ev/s (level-index key fix), bit-identical; auditor's M4 findings fixed; 106 test cases, ASan clean |
 | M5 AS baseline (C++) | 2026-12-15 | (worktree branch) | `strategy_as` + `mmsim` (JSON config, run dir, flat/fill-matched arms); 1 h BTC d1 smoke run; not ticked (dev-day tuning pending) |
+| M11 Browser simulator | 2026-12-15 | (uncommitted) | Shared day loop, WebAssembly build, site §8; bit-identical to native `mmsim` in four configurations on the slice; about 0.4 to 1.0 s per run in headless Chrome; publication of the slice undecided, so not ticked |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:

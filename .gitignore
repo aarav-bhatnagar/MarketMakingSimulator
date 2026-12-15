@@ -35,3 +35,7 @@ Thumbs.db
 
 # Claude Code agent worktrees
 .claude/worktrees/
+
+# Browser-demo market slice: the Tardis terms do not allow redistribution (docs/PROJECT.md
+# §13). Regenerate with: PYTHONPATH=python .venv/Scripts/python -m mmml.export_slice
+site/public/sim/
