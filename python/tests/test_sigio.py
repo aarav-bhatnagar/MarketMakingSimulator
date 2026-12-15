@@ -1,0 +1,114 @@
+""".sig v2 writer/reader, and the Python <-> C++ round-trip fixture.
+
+``cpp/tests/fixtures/sig_v2_roundtrip.sig`` is written by ``write_sig_v2`` from FIXTURE below.
+This test asserts the writer still produces those exact bytes; ``cpp/tests/test_sig_stream.cpp``
+reads the same file with ``mmsim::SigStream`` and checks the same values. Regenerate with
+``MMML_REGEN_FIXTURES=1`` (and update the C++ expectations if FIXTURE changes).
+"""
+
+import hashlib
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mmml.data.evt import read_sig, write_sig
+from mmml.ml.sigio import SIG_V2_HEADER, SigMeta, from_run, main, read_sig_any, visible_ts, write_sig_v2
+
+FIXTURE_PATH = Path(__file__).resolve().parents[2] / "cpp" / "tests" / "fixtures" / "sig_v2_roundtrip.sig"
+FIXTURE_META = SigMeta(date=20250601, symbol="BTCUSDT", horizon_us=1_000_000, model_latency_us=1000,
+                       model_id="fixture_model_v2", model_sha256=hashlib.sha256(b"mmsim sig fixture").hexdigest())
+FIXTURE_TS = np.array([1_000_000, 1_100_000, 1_100_000, 1_200_000, 5_000_000], dtype=np.int64)
+FIXTURE_VAL = np.array([0.5, -0.25, 0.125, 1.5e-4, -3.0e-5])
+
+
+def test_roundtrip_fixture_bytes(tmp_path):
+    p = write_sig_v2(tmp_path / "f.sig", FIXTURE_TS, FIXTURE_VAL, FIXTURE_META)
+    if os.environ.get("MMML_REGEN_FIXTURES"):
+        FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        FIXTURE_PATH.write_bytes(p.read_bytes())
+    assert FIXTURE_PATH.read_bytes() == p.read_bytes(), "writer output drifted from the C++ fixture"
+    meta, rec = read_sig_any(FIXTURE_PATH)
+    assert meta == FIXTURE_META
+    np.testing.assert_array_equal(rec["ts_us"], FIXTURE_TS)
+    np.testing.assert_array_equal(rec["value"], FIXTURE_VAL.astype(np.float32))
+    assert len(FIXTURE_PATH.read_bytes()) == 128 + 16 * len(FIXTURE_TS)
+
+
+def test_header_layout_is_v1_prefix(tmp_path):
+    p = write_sig_v2(tmp_path / "a.sig", FIXTURE_TS[:1], FIXTURE_VAL[:1], FIXTURE_META)
+    b = p.read_bytes()
+    assert b[:8] == b"MMSIG001" and int.from_bytes(b[8:12], "little") == 2
+    assert int.from_bytes(b[12:16], "little") == 20250601 and b[16:23] == b"BTCUSDT"
+    f = SIG_V2_HEADER.unpack_from(b)
+    assert f[4:7] == (1_000_000, 1000, 1)
+    with pytest.raises(ValueError, match="version"):
+        read_sig(p)  # the v1 reader rejects v2 cleanly instead of misparsing
+
+
+def test_reads_v1(tmp_path):
+    p = tmp_path / "v1.sig"
+    write_sig(p, FIXTURE_TS, FIXTURE_VAL, 20250601, "ETHUSDT")
+    meta, rec = read_sig_any(p)
+    assert (meta.version, meta.symbol, meta.date, meta.model_id) == (1, "ETHUSDT", 20250601, "")
+    np.testing.assert_array_equal(rec["ts_us"], FIXTURE_TS)
+
+
+def test_visible_ts_adds_latency_once():
+    rec = np.zeros(2, dtype=[("ts_us", "<i8")])
+    rec["ts_us"] = [100, 200]
+    np.testing.assert_array_equal(visible_ts(rec, 1000), [1100, 1200])
+
+
+@pytest.mark.parametrize("ts,val,meta,msg", [
+    ([2, 1], [0.0, 0.0], FIXTURE_META, "non-decreasing"),
+    ([-1, 1], [0.0, 0.0], FIXTURE_META, "non-negative"),
+    ([1, 2], [0.0, np.nan], FIXTURE_META, "finite"),
+    ([1, 2], [0.0, 1e40], FIXTURE_META, "finite"),  # overflows float32
+    ([1], [0.0], SigMeta(1, "X", model_id="m" * 33), "model_id"),
+    ([1], [0.0], SigMeta(1, "X", model_sha256="ab"), "sha256"),
+    ([1], [0.0], SigMeta(1, "X", model_latency_us=-1), ">= 0"),
+])
+def test_writer_rejects(tmp_path, ts, val, meta, msg):
+    with pytest.raises(ValueError, match=msg):
+        write_sig_v2(tmp_path / "x.sig", np.array(ts), np.array(val), meta)
+
+
+def test_reader_rejects_count_mismatch(tmp_path):
+    p = write_sig_v2(tmp_path / "a.sig", FIXTURE_TS, FIXTURE_VAL, FIXTURE_META)
+    p.write_bytes(p.read_bytes()[:-16])
+    with pytest.raises(ValueError, match="records"):
+        read_sig_any(p)
+
+
+def test_from_run_cli(tmp_path):
+    """A minimal walk-forward run dir: config + one fold json + v1 val/test sigs."""
+    import json
+
+    from mmml.ml.rundir import file_hash
+
+    rd = tmp_path / "run"
+    (rd / "folds").mkdir(parents=True)
+    (rd / "config.json").write_text(json.dumps({"horizon_us": 1_000_000}))
+    sd = rd / "sig" / "BTCUSDT" / "fold_20250605"
+    sha = hashlib.sha256(b"model").hexdigest()
+    sig = {}
+    for role, d in (("val", 20250604), ("test", 20250605)):
+        p = sd / f"BTCUSDT_{d}.{role}.sig"
+        write_sig(p, FIXTURE_TS, FIXTURE_VAL, d, "BTCUSDT")
+        sig[role] = file_hash(p)
+    (rd / "folds" / "BTCUSDT_20250605.json").write_text(json.dumps(
+        {"symbol": "BTCUSDT", "test_date": 20250605, "val_date": 20250604, "model_sha256": sha,
+         "model_path": str(rd / "models" / "BTCUSDT_20250605.txt"), "sig": sig}))
+    assert main(["from-run", str(rd), "--model-latency-us", "2000"]) == 0
+    meta, rec = read_sig_any(rd / "sig_v2" / "BTCUSDT" / "fold_20250605" / "BTCUSDT_20250605.test.sig")
+    assert meta == SigMeta(20250605, "BTCUSDT", 1_000_000, 2000, "BTCUSDT_20250605", sha)
+    np.testing.assert_array_equal(rec["ts_us"], FIXTURE_TS)  # unshifted
+    man = json.loads((rd / "sig_v2" / "manifest.json").read_text())
+    assert [m["role"] for m in man["files"]] == ["val", "test"]
+    # a tampered source is refused
+    p = sd / "BTCUSDT_20250605.test.sig"
+    p.write_bytes(p.read_bytes()[:-16])
+    with pytest.raises(ValueError, match="hash"):
+        from_run(rd)
