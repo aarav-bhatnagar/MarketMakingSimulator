@@ -187,10 +187,16 @@ export function Home() {
               Net <Term k="sharpe">Sharpe ratio</Term> on unseen days, without and with the forecast
             </span>
           </div>
-          <p>
-            If the 95% interval on the difference includes zero, the forecast has not been shown to help. Either outcome will be
-            reported.
-          </p>
+          <div className="result-notes">
+            <p>
+              If the 95% interval on the difference includes zero, the forecast has not been shown to help. Either outcome will be
+              reported.
+            </p>
+            <p>
+              <span className="tag">Development data</span> On four tuning days, no baseline setting with at least 100 fills every day
+              was profitable at base fees. <a href={pageHref('evaluation', '#development')}>Explore the runs</a>
+            </p>
+          </div>
         </div>
       </section>
     </Shell>

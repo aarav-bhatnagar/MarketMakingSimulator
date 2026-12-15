@@ -495,7 +495,11 @@ sup {
   letter-spacing: -0.03em;
   color: var(--ink);
 }
-.result > p {
+.result-notes {
+  display: grid;
+  gap: var(--s-3);
+}
+.result-notes p {
   font-size: 15px;
   color: var(--ink-2);
 }
@@ -629,7 +633,8 @@ sup {
 .detail section > .table-block {
   margin-top: var(--s-3);
 }
-.detail section > .table-block h3 {
+.detail section > .table-block h3,
+.final > .table-block:only-child h3 {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1411,6 +1416,172 @@ sup {
 }
 
 
+/* ---------------------------------------------------------------- results */
+.wc-hit {
+  cursor: pointer;
+}
+.lat text.lat-axis {
+  font-family: var(--sans);
+  font-size: 13px;
+}
+.run-id {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.dev-wait {
+  min-height: 900px;
+}
+.figure + .pract .pract-body {
+  max-width: none;
+}
+.figure + .pract .pract-body > p {
+  max-width: 78ch;
+}
+.figure + .pract {
+  margin-top: var(--s-5);
+}
+.picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-3) var(--s-6);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--rule);
+}
+.pick .ctl-label {
+  display: block;
+  margin-bottom: var(--s-1);
+}
+.cell {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  gap: var(--s-5) var(--s-7);
+  margin-top: var(--s-5);
+}
+.cell-k {
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.cell-v {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: clamp(44px, 5vw, 68px);
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: lining-nums;
+}
+.cell-sum p {
+  margin-top: var(--s-2);
+  min-height: 3em;
+  font-size: 14.5px;
+  color: var(--ink-2);
+}
+.cell-days {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s-4) var(--s-5);
+}
+.cell-days > .fig-placeholder {
+  grid-column: 1 / -1;
+  min-height: 400px;
+}
+.day-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--s-3);
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.day-head b {
+  color: var(--ink);
+}
+.wf {
+  margin: var(--s-4) 0 0;
+}
+.wf > div {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr) 5rem;
+  gap: var(--s-3);
+  align-items: center;
+  min-height: 34px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.wf dd {
+  margin: 0;
+}
+.wf > .wf-net {
+  border-top: 1px solid var(--ink);
+  font-weight: 600;
+  color: var(--ink);
+}
+.wf-v,
+.iv-v {
+  font-family: var(--mono);
+  font-size: 13px;
+  text-align: right;
+}
+.wf-track,
+.iv-track {
+  position: relative;
+  align-self: stretch;
+}
+.wf-track > i,
+.iv-track > i {
+  position: absolute;
+}
+.wf-zero {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--neutral);
+}
+.wf-bar {
+  top: calc(50% - 8px);
+  height: 16px;
+  min-width: 1px;
+}
+.final > * + * {
+  margin-top: var(--s-5);
+}
+.iv-row {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr) 11rem;
+  gap: var(--s-3);
+  align-items: center;
+  min-height: 34px;
+  font-size: 14px;
+}
+.iv-line {
+  top: calc(50% - 1px);
+  height: 2px;
+}
+.iv-dot {
+  top: calc(50% - 5px);
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 50%;
+}
+.iv-axis .iv-track {
+  border-top: 1px solid var(--axis);
+}
+.iv-axis .iv-track > i {
+  top: 6px;
+  transform: translateX(-50%);
+  font-family: var(--mono);
+  font-style: normal;
+  font-size: 12px;
+  color: var(--muted);
+}
+.iv-group {
+  margin-top: var(--s-3);
+  font-size: 13px;
+  color: var(--muted);
+}
+
 /* ---------------------------------------------------------------- narrow screens */
 @media (max-width: 1199px) {
   .system {
@@ -1435,6 +1606,7 @@ sup {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--s-3) var(--s-5);
   }
+  .cell,
   .two,
   .qx {
     grid-template-columns: minmax(0, 1fr);
@@ -1547,8 +1719,25 @@ sup {
   .sim-empty {
     min-height: 560px;
   }
-  .lat-grid {
+  .lat-grid,
+  .cell-days {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .pick {
+    width: 100%;
+  }
+  .iv-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 var(--s-3);
+    padding: var(--s-1) 0;
+  }
+  .iv-track {
+    order: 3;
+    grid-column: 1 / -1;
+    height: 22px;
+  }
+  .iv-axis > span:not(.iv-track) {
+    display: none;
   }
   .ol {
     flex-direction: column;

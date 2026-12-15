@@ -1,6 +1,7 @@
 // Site data contract (SPEC §10). Files under site/public/data/ are produced by
 //   - site/scripts/build-dataset.mjs      -> dataset.json   (real, from data/bin/*.stats.json)
-//   - python/mmml/export_site.py (M10)    -> results.json, grid.json, clips/<id>.json + .bin
+//   - python/mmml/export_site.py (M10)    -> results.json, series/<study>_<symbol>.json
+//   - clips/<id>.json + .bin (replay theater, synthetic market only): not exported yet
 // Keep these types and the generators in sync. Bump the matching *_SCHEMA_VERSION
 // whenever a field changes meaning, is renamed or removed; readers check it.
 
@@ -30,8 +31,13 @@ export interface Dataset {
   days: DatasetDay[]
 }
 
-// ---------------------------------------------------------------- results.json (M8 / M10)
-export const RESULTS_SCHEMA_VERSION = 1
+// ---------------------------------------------------------------- results.json
+// The site build checks these files field by field (scripts/check-results.mjs) and refuses
+// unknown fields, so a change here needs the same change there and in export_site.py.
+export const RESULTS_SCHEMA_VERSION = 2
+
+/** Days that may be used for tuning, or days evaluated once with frozen settings. */
+export type Stage = 'development' | 'test'
 
 /** A point estimate with a two-sided bootstrap interval. */
 export interface Interval {
@@ -41,62 +47,93 @@ export interface Interval {
   level: number // e.g. 0.95
 }
 
-export type StrategyId = 'as' | 'as_ml'
-
-export interface SymbolResult {
-  symbol: string
-  sharpe: Record<StrategyId, Interval> // annualised net Sharpe of 1-minute PnL
-  delta_sharpe: Interval // paired, as_ml - as
-  test_days: string[]
-  /** Cumulative net PnL per test day, USDT, one value per minute. */
-  cum_pnl: Record<StrategyId, { date: string; minutes: number[] }[]>
-  /** Inventory histogram, lots. */
-  inventory_hist: Record<StrategyId, { edges: number[]; counts: number[] }>
+/** Means per day in USDT. net = spread_capture + inventory - maker_fees - eod_exit. */
+export interface DayMeans {
+  net: number
+  spread_capture: number
+  inventory: number
+  maker_fees: number
+  eod_exit: number // cost of closing the position at the end of the day
+  fills: number
 }
 
-export interface AblationRow {
+/** One setting on one symbol. */
+export interface GridCell {
+  symbol: string
+  cell: string // key into SeriesFile.cum_pnl
+  width_bps: number // added to each half-spread
+  gamma_per_bp: number // risk aversion, per bp and per order unit
+  requote_bps: number // 0 = one tick
+  max_age_s: number
+  days: { date: string; net: number; fills: number }[]
+  mean: DayMeans
+  min_fills: number // fewest fills on any day
+}
+
+export interface GridStudy {
   id: string
-  label: string
+  run_id: string
+  stage: Stage
+  git_commit: string
+  git_dirty: boolean
+  runs: number
+  symbols: string[]
+  dates: string[]
+  maker_bps: number
+  taker_bps: number
+  latency_ms: number
+  fill_floor: number // fills needed on every day for a setting to be eligible
+  cells: GridCell[]
+  series: Record<string, string> // symbol -> path under data/
+}
+
+/** Cumulative net PnL in USDT. Points are at least 10 minutes apart (publication rule). */
+export interface SeriesFile {
+  schema_version: number
+  run_id: string
+  stage: Stage
+  symbol: string
+  days: { date: string; t_min: number[] }[] // minutes since scoring started
+  cum_pnl: Record<string, number[][]> // cell -> day -> one value per t_min
+}
+
+export type StrategyId = 'as' | 'as_ml'
+
+/** AS against AS+ML on the same days: the headline result once stage is 'test'. */
+export interface Comparison {
+  run_id: string
+  stage: Stage
+  scope: string // a symbol, or "Pooled"
+  sharpe: Record<StrategyId, Interval> // annualised net Sharpe of one-minute PnL
+  delta_sharpe: Interval // paired, as_ml - as
+  controls: { label: string; net: number; fills: number }[] // flat and fill-matched arms, per day
+  days: ({ date: string; symbol: string } & Record<StrategyId, { net: number; fills: number }>)[]
+}
+
+/** The AS+ML minus AS Sharpe difference under one changed assumption. */
+export interface AblationRow {
+  run_id: string
+  stage: Stage
+  group: string // e.g. "Order latency", "Cancel model"
+  label: string // e.g. "20 ms"
+  scope: string
   delta_sharpe: Interval
-  note?: string
 }
 
 export interface BenchResult {
-  metric: string // e.g. "l2_replay_events_per_s", "me_add_p99_ns"
+  run_id: string
+  label: string
   value: number
   unit: string
-  run_id: string
-  preliminary: boolean
 }
 
 export interface Results {
   schema_version: number
-  run_id: string // every number on the page cites this
-  git_hash: string
-  generated_at: string
-  illustrative: boolean // true for mock/synthetic exports; the UI labels them
-  symbols: SymbolResult[]
+  generated_by: string
+  studies: GridStudy[]
+  comparisons: Comparison[]
   ablations: AblationRow[]
   bench: BenchResult[]
-}
-
-// ---------------------------------------------------------------- grid.json (parameter explorer)
-export const GRID_SCHEMA_VERSION = 1
-
-export interface GridAxes {
-  latency_ms: number[]
-  gamma: number[]
-  maker_fee_bp: number[]
-  alpha: number[]
-}
-
-export interface Grid {
-  schema_version: number
-  run_id: string
-  axes: GridAxes
-  /** Row-major over axes in the order above; sharpe[i] and pnl[i] share an index. */
-  sharpe: number[]
-  pnl: number[]
 }
 
 // ---------------------------------------------------------------- clips/<id>.json + <id>.bin
