@@ -127,6 +127,8 @@ Record (16 bytes) × n_records
   uint32    reserved
 ```
 
+Version 3 holds the fill-quality predictions of §6 (`mmml.ml.sigio.write_sig_v3`). The header is that of version 2 with `version` = 3 and the number of distances K (uint32, 1 to 64) in the first 4 reserved bytes. K increasing float32 distances in bp follow, then records of 16 + 8K bytes: int64 `ts_us`, float32 mid at `ts_us` in ticks, uint32 reserved, float32 bid[K], float32 ask[K]. `value()` is 0 for such a file. The visibility and freshness rules below are the same. Test days accept version 2 only.
+
 Version 1 (`mmml.data.evt.write_sig`, still written by `walkforward`, still readable) is the 32-byte header alone. `python -m mmml.ml.sigio from-run RUN_DIR` re-wraps a run's v1 files as v2 with the model metadata, after checking them against the fold hashes.
 
 **Visibility:** `visible_ts = ts_us + model_latency_us`, where the latency is the **consumer's** configured value (so one file serves a whole latency sweep; `mmsim` logs the value it used). `SigStream::advance_to(t)` consumes only records with `visible_ts <= t` (the boundary is inclusive and unit-tested). Writers must never pre-shift `ts_us`, or the latency would be applied twice. Staleness is measured from the feature time: `stale(t, max_age) = !valid || t - ts_us > max_age`.
@@ -290,6 +292,14 @@ Everything is configurable. These are the defaults:
 - `r' = r + α·ŝ·s`, where `ŝ` is the latest visible predicted forward mid return, used only while `fresh(t, 100 ms + model_latency_us)` holds (§3.2); a stale signal gives `ŝ = 0`.
 - Option, ablated: `spread_skew`, which widens the side the signal points against by `β·|ŝ|`.
 - `α` (and `β`) are tuned on validation days only.
+
+**Fill-quality gate** (development study only, off by default; `as.fill_gate`, `mmml.ml.fill_quality`):
+
+- A model predicts the net result in bp of a fill of our bid or our ask after H seconds: entry at our price, exit at the mid, less the 2 bp maker fee. It is trained on the fills of plain AS runs of earlier days, with features from the last grid row at least 200 ms before the fill. Directional features are turned by side.
+- The distance of our price from the mid is a feature. It depends on the inventory, so the `.sig` (version 3) holds predictions at fixed distances and `mmsim` interpolates at its own target price.
+- A side is withdrawn when its prediction is below `min_net_bp` and quoted again at `min_net_bp + hysteresis_bp` or above. When |q| > `reduce_frac`·q_max (default 0.5), the side that reduces |q| is always quoted.
+- Without a fresh prediction both sides are quoted as in plain AS, and the state returns to "quoted".
+- Without `as.fill_gate` nothing changes. The key is not part of the default config, so a test-day run refuses it unless the pre-registration has it. `alpha` and `beta` must be 0.
 
 ### 6.1 Features (`features.hpp/.cpp`, `featdump`; grid default 100 ms of local time)
 

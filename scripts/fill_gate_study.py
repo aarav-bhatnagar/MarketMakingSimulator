@@ -247,6 +247,7 @@ if not (OUT / "study.json").exists():
     cfg = json.loads((HERE / "configs/as_default.json").read_text())
     for k in ("gamma", "requote_ticks", "extra_half_spread_ticks"):
         del cfg["as"][k]
+    del cfg["fill_matched"]["max_extra_ticks"]
     cfg["as"] |= {"gamma_bp": GAMMA_BP, "requote_bps": 0.0}
     (OUT / "config.json").write_text(json.dumps(cfg, indent=2))
     inputs = [f"data/features/{s}_{d}.npy" for s in SYMBOLS for d in (20241201, *EVAL, 20250101)]
