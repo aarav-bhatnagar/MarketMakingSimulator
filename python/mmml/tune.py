@@ -146,8 +146,9 @@ def available_memory() -> int:
 
 
 def job_memory(evt_bytes: int) -> int:
-    """mmsim holds the whole day in memory; allow for the simulator state on top."""
-    return int(evt_bytes * 1.05) + 300 * (1 << 20)
+    """mmsim streams the day, so its memory does not grow with the file (141 MiB peak on a full
+    BTC day, M9). Twice that is allowed, because busier days keep more price levels."""
+    return 300 * (1 << 20)
 
 
 def pick_next(pending: list[int], running: list[int], budget: int, max_workers: int) -> int | None:

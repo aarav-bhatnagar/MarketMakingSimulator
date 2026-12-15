@@ -27,7 +27,7 @@ def fake_prereg(test_days=None, **changes) -> dict:
         "ablations": {"seed2": {"config": {"seed": 2}}},
         "claim": {"rule": "both", "bootstrap_ci_level": 0.95, "bootstrap_resamples": 10_000,
                   "bootstrap_seed": 1, "wilcoxon_max_p": 0.05, "ablations": "holm"},
-        "sim_seeds": [1, 2],
+        "sim_seeds": [1, 2], "min_fills_per_day": 100,
         "dev_days": {str(d): "FAKE use" for d in (20241201, 20250101, 20250201, 20250301)},
         "dev_trials": [{"run_id": "FAKE_run", "purpose": "fake", "days": [20250201, 20250301], "n_runs": 1,
                         "failures": []}]}

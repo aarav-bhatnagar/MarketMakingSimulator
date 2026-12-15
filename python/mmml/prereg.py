@@ -69,7 +69,7 @@ def check_grids(grids: dict) -> int:
 # training pool. The horizon is the separate key horizon_us, which mmsim reads too.
 MODEL_KEYS = ("model", "objective", "features", "hparams", "seed", "num_threads", "max_rounds",
               "early_stopping_rounds", "label_scale", "huber_delta_sd", "winsor_q", "train_stride", "control", "pool")
-REQUIRED = ("test_days", "primary_config", "grids", "horizon_us", "model_latency_us", "order_notional", "q_max_units",
+REQUIRED = ("test_days", "min_fills_per_day", "primary_config", "grids", "horizon_us", "model_latency_us", "order_notional", "q_max_units",
             "k_method", "primary_metric", "ablations", "model", "claim", "sim_seeds", "dev_days", "dev_trials")
 BOOTSTRAP_RESAMPLES = 10_000  # SPEC 8
 ABLATION_KEYS = {"config", "selection", "horizon_us", "grids", "model"}
@@ -186,6 +186,9 @@ def load_prereg(path: Path) -> dict:
             raise ValueError(f"{path}: test_days of {sym} must be sorted, distinct and later than the dev days")
     check_grids(pre["grids"])
     _check_model(model_spec(pre), "primary")
+    floor = pre["min_fills_per_day"]
+    if type(floor) is not int or floor < 1:
+        raise ValueError("min_fills_per_day must be a whole number of at least 1 (the fill floor of SPEC 8)")
     _check_claim(pre["claim"])
     _check_seeds(pre)
     check_dev_record(pre["dev_days"], pre["dev_trials"])

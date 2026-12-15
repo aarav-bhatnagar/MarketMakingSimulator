@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "test_tmp.hpp"
 #include "mmsim/event_reader.hpp"
 #include "mmsim/synth.hpp"
 
@@ -14,7 +15,7 @@ using namespace mmsim;
 
 namespace {
 std::string temp_path(const char* name) {
-    return (std::filesystem::temp_directory_path() / name).string();
+    return (test_tmp_dir() / name).string();
 }
 }  // namespace
 

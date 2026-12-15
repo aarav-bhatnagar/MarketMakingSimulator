@@ -10,6 +10,7 @@
 
 #include <doctest/doctest.h>
 
+#include "test_tmp.hpp"
 #include "../apps/evt_stream.hpp"
 #include "mmsim/backtest.hpp"
 #include "mmsim/event_reader.hpp"
@@ -166,7 +167,7 @@ TEST_CASE("event source: a streamed backtest equals the one in memory for every 
 
 TEST_CASE("evt file source: chunks, time limit, rewind, wrong date and short file") {
     const auto day = gap_day();
-    const std::string path = (std::filesystem::temp_directory_path() / "mmsim_evt_stream_test.evt").string();
+    const std::string path = (test_tmp_dir() / "mmsim_evt_stream_test.evt").string();
     std::string err;
     REQUIRE(write_evt(path, make_evt_header(kDate, "TEST", 0.1, 0.001, 0), day, err));
     const auto read_all = [](app::EvtFileSource& s) {

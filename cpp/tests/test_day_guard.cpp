@@ -8,6 +8,7 @@
 
 #include <doctest/doctest.h>
 
+#include "test_tmp.hpp"
 #include "../apps/day_guard.hpp"
 
 namespace fs = std::filesystem;
@@ -15,7 +16,7 @@ using nlohmann::json;
 
 namespace {
 struct TmpDir {
-    fs::path p = fs::temp_directory_path() / "mmsim_day_guard_test";
+    fs::path p = test_tmp_dir() / "mmsim_day_guard_test";
     TmpDir() {
         fs::remove_all(p);
         fs::create_directories(p);

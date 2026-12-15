@@ -13,6 +13,7 @@
 #endif
 
 #define main mmsim_app_main
+#include "test_tmp.hpp"
 #include "../apps/mmsim.cpp"
 #undef main
 #include "mmsim/synth.hpp"
@@ -58,7 +59,7 @@ struct Outcome {
 
 // A git repository with a FAKE prereg, selection and config, and the data it needs.
 struct Repo {
-    fs::path root = fs::temp_directory_path() / "mmsim_main_test";
+    fs::path root = test_tmp_dir() / "mmsim_main_test";
     json cfg, prereg, selection;
     std::string cfg_path, evt, prereg_path, sel_path, sig;
 
