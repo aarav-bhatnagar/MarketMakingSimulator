@@ -1,0 +1,44 @@
+{
+  "name": "as_default",
+  "arm": "as",
+  "seed": 1,
+  "warmup_min": 30,
+  "decision_ms": 100,
+  "pnl_sample_s": 60,
+  "adverse_horizon_ms": 1000,
+  "exec": {
+    "entry_latency_us": 5000,
+    "cancel_latency_us": 5000,
+    "jitter_us": 0,
+    "model_latency_us": 1000,
+    "cancel_model": "uniform",
+    "split_model": "time_weighted",
+    "cancel_hold_us": 50000,
+    "maker_bps": 2.0,
+    "taker_bps": 5.0
+  },
+  "as": {
+    "gamma": 0.001,
+    "tau_s": 10.0,
+    "sigma_half_life_s": 60.0,
+    "k_default": 1.0,
+    "calibrate_k": true,
+    "k_min": 0.01,
+    "k_max": 50.0,
+    "k_min_count": 20,
+    "k_fit_max_ticks": 20.0,
+    "requote_ticks": 1.0,
+    "max_quote_age_ms": 5000,
+    "order_notional": 1000.0,
+    "touch_cap_frac": 0.05,
+    "q_max_units": 5.0,
+    "alpha": 0.0,
+    "beta": 0.0,
+    "extra_half_spread_ticks": 0.0
+  },
+  "fill_matched": {
+    "target_fills": 0,
+    "max_iter": 12,
+    "max_extra_ticks": 4096.0
+  }
+}

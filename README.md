@@ -51,7 +51,7 @@ Numbers are filled only from logged, reproducible runs. See [docs/PROJECT.md §1
 cpp/
   include/mmsim/, src/   portable C++20 engine core: L2 book, L3 matching engine,
                          execution sim, features, strategy, signal stream
-  apps/                  executables: featdump, validate, bench, mebench, execsmoke, mkevt (mmsim lands with M5)
+  apps/                  executables: mmsim, featdump, validate, bench, mebench, execsmoke, mkevt
   benchmarks/            Google Benchmark micro-benchmarks
   tests/                 doctest unit tests
 python/
