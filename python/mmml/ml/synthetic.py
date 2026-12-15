@@ -58,7 +58,8 @@ def make_day(symbol: str, date: int, n_rows: int = 6000, grid_ms: int = 100, war
     arr = np.column_stack([cols[c] for c in CONTRACT_COLUMNS]).astype("<f8")
     meta = {"symbol": symbol, "date": int(date), "tick_size": 0.1, "lot_size": 0.001, "grid_ms": grid_ms,
             "n_samples": int(n_rows), "columns": list(CONTRACT_COLUMNS),
-            "warmup_end_ts_us": int(ts[min(warmup_rows, n_rows - 1)]), "featdump_version": "synthetic-0", "gaps": gaps}
+            "warmup_end_ts_us": int(ts[min(warmup_rows, n_rows - 1)]), "featdump_version": "synthetic-0",
+            "gaps_us": gaps}
     return arr, meta
 
 
@@ -72,7 +73,8 @@ def write_day(out_dir: Path, arr: np.ndarray, meta: dict) -> Path:
 
 
 def synthetic_dates(n: int) -> list[int]:
-    return [int(f"{2025 + (m // 12)}{m % 12 + 1:02d}01") for m in range(n)]
+    """First days of n months from 2024-12: the study's dev days, then later months."""
+    return [int(f"{2024 + (m + 11) // 12}{(m + 11) % 12 + 1:02d}01") for m in range(n)]
 
 
 def write_synthetic_set(out_dir: Path, symbols=("BTCUSDT", "ETHUSDT"), n_days: int = 12, **kw) -> list[Path]:

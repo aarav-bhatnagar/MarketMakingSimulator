@@ -141,15 +141,28 @@ def _model_sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_text(encoding="utf-8").encode()).hexdigest()
 
 
+def require_signal(cfg: dict, fold: dict) -> None:
+    """Refuse a fold of a walk-forward run that evaluates a real test day without its ``signal``
+    line in the official ledger. ``cfg`` is the run's config.json, ``fold`` one folds/*.json."""
+    from .rundir import DEFAULT_LEDGER
+    from .splits import TestLedger, is_dev_day, is_synthetic_symbol
+
+    s, d = fold["symbol"], fold["test_date"]
+    if not (is_dev_day(s, d) or is_synthetic_symbol(s)):
+        TestLedger(DEFAULT_LEDGER).require_signal(s, d, fold["model_sha256"], (cfg.get("prereg") or {}).get("sha256"),
+                                                  [cfg.get("variant")])
+
+
 def from_run(run_dir: Path, out_dir: Path | None = None,
              model_latency_us: int = DEFAULT_MODEL_LATENCY_US) -> list[dict]:
     """Re-wrap a walk-forward run's v1 ``.sig`` files (val + test per fold) as v2 with model
     metadata. Checks each source against the hash recorded in its fold json first."""
-    from .rundir import file_hash, write_json
+    from .rundir import file_hash, matches_hash, write_json
 
     run_dir = Path(run_dir)
     out_dir = Path(out_dir) if out_dir else run_dir / "sig_v2"
-    horizon_us = int(json.loads((run_dir / "config.json").read_text())["horizon_us"])
+    cfg = json.loads((run_dir / "config.json").read_text())
+    horizon_us = int(cfg["horizon_us"])
     folds = sorted((run_dir / "folds").glob("*.json"))
     if not folds:
         raise FileNotFoundError(f"no folds/*.json in {run_dir}")
@@ -161,6 +174,7 @@ def from_run(run_dir: Path, out_dir: Path | None = None,
         if not train_dates or not (max(train_dates) < val < test):
             raise ValueError(f"{fp.name}: fold dates violate max(train) < val < test "
                              f"(train max {max(train_dates) if train_dates else None}, val {val}, test {test})")
+        require_signal(cfg, rec)
         mpath = Path(rec["model_path"])
         if not mpath.is_absolute() or not mpath.exists():
             mpath = run_dir / "models" / mpath.name
@@ -170,8 +184,7 @@ def from_run(run_dir: Path, out_dir: Path | None = None,
         model_id = mpath.stem
         for role, date in (("val", val), ("test", test)):
             src = src_dir / f"{s}_{date}.{role}.sig"
-            want = rec["sig"][role]["sha256_head_tail_1mb"]
-            if file_hash(src)["sha256_head_tail_1mb"] != want:
+            if not matches_hash(src, rec["sig"][role]):
                 raise ValueError(f"{src}: hash differs from {fp.name}")
             m, r = read_sig_any(src)
             if (m.date, m.symbol) != (date, s):

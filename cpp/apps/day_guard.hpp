@@ -25,6 +25,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -208,6 +209,8 @@ struct TestDayPlan {
     std::string config_sha256, exp_id;                       // identity of the settings
     std::int64_t horizon_us = 0;                             // signal fields: as_ml only
     std::string model_id, model_sha256;
+    std::uint32_t signal_day = 0;              // test day of the fold that the model belongs to
+    std::vector<std::string> signal_variants;  // prereg variants with the model configuration of this run
 };
 
 inline std::string sha256_text(const std::string& s) {
@@ -305,7 +308,8 @@ inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::str
         json pre, sel;
         if (!load_frozen_json("prereg", rq.prereg_path, "mmsim-prereg-1", pre, plan.prereg_sha256, err)) return false;
         for (const char* key : {"test_days", "primary_config", "grids", "horizon_us", "model_latency_us",
-                                "order_notional", "q_max_units", "k_method", "primary_metric", "ablations"})
+                                "order_notional", "q_max_units", "k_method", "primary_metric", "ablations", "model",
+                                "claim", "sim_seeds", "dev_days", "dev_trials"})  // the last five: mmml.prereg
             if (!pre.contains(key) || pre[key].is_null()) return fail(std::string("prereg: missing ") + key);
         for (const char* key : {"test_days", "primary_config", "grids"})
             if (!pre[key].is_object() || pre[key].empty())
@@ -349,6 +353,30 @@ inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::str
 
         if (!check_grids(grids, err)) return false;
 
+        // The model of AS + ML must come from the signal run of this fold (check_signal_line).
+        const auto model_of = [&](const std::string& variant) {  // mmml.prereg.model_spec
+            json m = pre["model"];
+            m["horizon_us"] = pre["horizon_us"];
+            if (variant == "primary") return canonical(m);
+            const json& ab = pre["ablations"].at(variant);
+            const json patch = ab.value("model", json::object());
+            for (const auto& [k, v] : patch.items()) m[k] = v;
+            m["horizon_us"] = ab.value("horizon_us", pre["horizon_us"]);
+            return canonical(m);
+        };
+        const json model = model_of(rq.ablation);
+        if (model == model_of("primary")) plan.signal_variants.push_back("primary");
+        for (const auto& [name, ab] : pre["ablations"].items())
+            if (model == model_of(name)) plan.signal_variants.push_back(name);
+        plan.signal_day = rq.date;
+        if (rq.validation) {  // the model tuned on this day is tested on the next one
+            plan.signal_day = 0;
+            for (const json& d : days) {
+                const auto x = d.get<std::uint32_t>();
+                if (x > rq.date && (plan.signal_day == 0 || x < plan.signal_day)) plan.signal_day = x;
+            }
+        }
+
         // Every field that is not tuned must equal the prereg; unknown fields are refused.
         json run = rq.config;
         const std::string arm = run.at("arm").get<std::string>();
@@ -375,8 +403,7 @@ inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::str
             // Tuning: any grid point of the strategy, on a day that a later fold validates on.
             if (arm != "as") return fail("arm: " + arm + " is not tuned; the validation stage runs arm as");
             if (!rq.selection_path.empty()) return fail("selection: the validation stage takes no --selection");
-            if (std::none_of(days.begin(), days.end(),
-                             [&](const json& d) { return d.get<std::uint32_t>() > rq.date; }))
+            if (plan.signal_day == 0)
                 return fail("stage: no later test day is tuned on " + std::to_string(rq.date));
             if (!on_grid(plan.strategy, tuned))
                 return fail("/as: " + tuned.dump() + " is not a point of the prereg grids for " + plan.strategy);
@@ -507,7 +534,8 @@ private:
 // - stage "validation": the day's test runs with passed checks must be there for both primary
 //   strategies (as, as_ml) and for this line's own ablation and strategy. A day can therefore
 //   not be tuned on before it is tested. For the same reason the selection of a day cannot
-//   change any more once the day has validation lines. TestLedger.check has the first rule too.
+//   change any more, and no further selection can appear, once the day has validation lines.
+//   TestLedger.check has the first rule too.
 // - arm fill_matched: the target must be the fill count of the latest finished AS + ML run
 //   of the day with the same ablation and selection file.
 inline bool check_ledger(const std::string& path, const nlohmann::json& line, int& n_previous, std::string& err) {
@@ -526,7 +554,7 @@ inline bool check_ledger(const std::string& path, const nlohmann::json& line, in
         err = "cannot read the test ledger " + path;
         return false;
     }
-    bool selection_changed = false, tuned_on = false;
+    bool selection_changed = false, selection_seen = false, tuned_on = false;
     std::string text;
     for (int n = 1; std::getline(in, text); ++n) {
         if (is_blank(text)) continue;
@@ -559,15 +587,21 @@ inline bool check_ledger(const std::string& path, const nlohmann::json& line, in
         if (e["stage"] != line.at("stage") || e["symbol"] != line.at("symbol") || e["day"] != line.at("day")) continue;
         if (e.contains("sim_index") && e["sim_index"] != 0) continue;
         if (e["exp_id"] == line.at("exp_id")) ++n_previous;
-        if (e.contains("selection") && line.contains("selection") && e["selection"] == line["selection"] &&
-            e.value("selection_sha256", json()) != line.value("selection_sha256", json()))
-            selection_changed = true;
+        if (e.contains("selection") && line.contains("selection") && e["selection"] == line["selection"]) {
+            selection_seen = true;
+            if (e.value("selection_sha256", json()) != line.value("selection_sha256", json())) selection_changed = true;
+        }
     }
     const std::string what = line.at("symbol").get<std::string>() + " " + line.at("day").dump();
     const json& why = line.at("rerun_reason");
     const bool reason = why.is_string() && !is_blank(why.get<std::string>());
     if (selection_changed && tuned_on) {
         err = "selection_sha256: the selection file changed after " + what + " was used for tuning";
+        return false;
+    }
+    // Also an ablation's first selection: it could have been made with the day's tuning results.
+    if (tuned_on && !selection_seen && line.at("stage") == "simulate" && line.contains("selection")) {
+        err = "selection: " + line["selection"].dump() + " was first used after " + what + " was used for tuning";
         return false;
     }
     if (n_previous > 0 && !reason) {
@@ -596,6 +630,30 @@ inline bool check_ledger(const std::string& path, const nlohmann::json& line, in
         return false;
     }
     return true;
+}
+
+// AS + ML runs only with the model that the registered signal run trained for this fold: the
+// ledger needs a "signal" line for the fold's test day with this model hash, the prereg hash
+// and a variant of the same model configuration. A later fold's model was fitted or stopped on
+// this day, so it has a line for another day only. Lines are never removed, so the answer
+// holds without the lock. Same rule: TestLedger.require_signal.
+inline bool check_signal_line(const std::string& path, const TestDayPlan& plan, const std::string& symbol,
+                              std::string& err) {
+    if (plan.strategy != "as_ml") return true;
+    std::ifstream in(path, std::ios::binary);
+    for (std::string text; std::getline(in, text);) {
+        const nlohmann::json e = nlohmann::json::parse(text, nullptr, false);
+        if (!e.is_object() || e.value("stage", "") != "signal" || e.value("symbol", "") != symbol) continue;
+        const auto is = [&](const char* k, const nlohmann::json& v) { return e.contains(k) && e[k] == v; };
+        if (is("day", plan.signal_day) && is("model_sha256", plan.model_sha256) &&
+            is("prereg_sha256", plan.prereg_sha256) && e.contains("variant") && e["variant"].is_string() &&
+            std::find(plan.signal_variants.begin(), plan.signal_variants.end(), e["variant"].get<std::string>()) !=
+                plan.signal_variants.end())
+            return true;
+    }
+    err = "sig: the ledger has no signal line of " + symbol + " " + std::to_string(plan.signal_day) + " for model " +
+          plan.model_sha256 + " and the model configuration of this run";
+    return false;
 }
 
 // Appends a line; the caller holds the lock.

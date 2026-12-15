@@ -5,15 +5,17 @@ results exist yet; nothing here may be quoted as a result.
 
 ## Pipeline
 1. `featio` reads `data/features/{SYM}_{YYYYMMDD}.npy` + `.json` and looks columns up by name.
-   The optional sidecar key `gaps: [[start_us, end_us], ...]` holds reconnect gaps.
+   The sidecar key `gaps_us: [[start_us, end_us], ...]` holds reconnect gaps; a file without it
+   is refused.
 2. `labels`: `y[T] = log mid[T+h] − log mid[T]`. A row is dropped when T+h is past the end of
    the day or not on the grid, when valid==0 at T or T+h, when (T, T+h] intersects a closed
    gap [s, e], when T < warmup_end_ts_us, or when mid is non-finite.
-3. `splits`: d_1..d_4 are dev days (never test days). For i ≥ 5: train d_1..d_{i−2},
+3. `splits`: d_1..d_4 are the fixed dev dates (never test days); other first days are refused. For i ≥ 5: train d_1..d_{i−2},
    validate d_{i−1}, test d_i.
 4. Dev phase (`train.tune_on_dev`): one global hyperparameter choice (LightGBM grid point or
    ridge alpha). It trains on d_1..d_3, validates on d_4, and picks the best mean validation
-   Spearman IC over the training groups. `--hparams FILE` skips this step (for prereg).
+   Spearman IC over the training groups. `--hparams FILE` skips this step, and test runs take
+   the hyperparameters from the prereg.
 5. Per fold (`train.fit_fold`): fixed hyperparameters, with early stopping on d_{i−1} only.
    There is no refit. The same frozen model writes `<SYM>_<val>.val.sig` (for α tuning) and
    `<SYM>_<test>.test.sig`.
@@ -25,10 +27,13 @@ results exist yet; nothing here may be quoted as a result.
    here; the mmsim backtest logs `stage="simulate"`. Runs on dev days only go to
    `results/dev_ledger.jsonl` with a null prereg hash (SPEC §7.1).
 7. Run dir `results/runs/<UTC>_<exp-id>/` holds config.json (with the prereg hash),
-   git.json, inputs.json (size + SHA-256 of the first and last 1 MB), dev_tuning.json,
+   git.json, inputs.json (size + full-file BLAKE2b), dev_tuning.json,
    folds/*.json, models/*, sig/*, and metrics.json.
 
-## Metrics (test day, only after freeze)
+## Metrics
+On test days they are withheld until both primary arms have finished test runs (SPEC §7.1);
+`walkforward --score RUN_DIR` adds them from the stored `.sig` files.
+
 - **IC:** Spearman.
 - **IC SEs:** HAC (Newey–West, Bartlett, lag = max(2·h/grid, 4(n/100)^{2/9})) and batch
   means (20 contiguous blocks). Both are computed on z = product of the standardised ranks.

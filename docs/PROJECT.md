@@ -341,6 +341,29 @@ On the first 40 minutes of BTC 2024-12-01, `fills.csv` and `pnl_1min.csv` are by
 **M9 tests (streaming and the faster replay path):**
 - `test_event_source.cpp`: a small day whose chunk boundaries fall at every position, so that they split an equal-`local_ts` group, a snapshot block and a gap: same event order, gaps and first and last time. A synthetic day with reconnects gives the same backtest in chunks of 1, 7 and 4,096 events as in memory, for every cancel model. The file source is checked for the time limit, rewind, a wrong date and a file cut short.
 - The level index equals `std::map` over the whole price range. Phantom orders by reference give the same fills and queues as the v0 engine with our own orders in the book.
+**Audit before freezing the settings (2026-12-15).** No pre-registration exists yet and no test day was run. The pre-registrations in the tests are made up.
+
+| Finding | Fix | Test |
+|---|---|---|
+| Critical: signal runs were not checked against the pre-registration; any model or `--exp-id` could print a test-day IC before the selections, and another `--ledger` needed no pre-registration | The prereg holds the model configuration, and a run must equal it or a listed ablation; `exp_id` is its hash; real symbols need the official ledger; the feature days must be the registered ones | 13 deviations refused, with no ledger line and no run directory |
+| Test-day IC was visible before the strategy ran | Metrics are withheld, also where the day is a later validation day, until both primary arms have finished; `walkforward --score` adds them | Withheld with no result, one arm, or a failed check; shown after both |
+| Dev days were the first four files, so `--min-test-index 6` or a missing d1 file would have tuned on d5 | Fixed dates; indices above 5 are refused | Python and C++ lists compared; missing, extra and shifted days refused |
+| An ablation's first selection file was accepted after tuning on the day had begun | Refused, whatever the reason | Guard test and end-to-end `mmsim` test |
+| `featio` read `gaps`, but `featdump` writes `gaps_us`, so labels across reconnect gaps were kept (on the dev days only 2025-02-01 has a gap, of about 1 s per symbol) | Reads `gaps_us`; a file without it is refused | Sidecar with the keys of a real one |
+| Input hashes covered the first and last 1 MB only | Full-file BLAKE2b from the cache of `mmml.data.hashes`; older dev runs can still be verified | One changed byte in the middle of a file changes the hash |
+| Is the IC of 0.45 an artefact? | `scripts/check_signal_validity.py` recomputes `obi_1` and the 1 s label from raw events with its own book, cutting the stream at each sampled time | See below |
+
+**Re-audit of these fixes (2026-12-15).** The findings above are fixed; the review found these further points.
+
+| Finding | Fix | Test |
+|---|---|---|
+| Major: a selection for d5 could name fold 6's model. Its validation-day `.sig` has a d5 header, but the model was stopped early on d5, so the run would look ahead. An ablation's model with the same horizon could run as the primary | AS+ML runs need a `signal` ledger line for this fold's test day, model, prereg and model configuration, in `mmsim` and in Python | Both scenarios end to end through `mmsim`, in the test and the validation stage; one fixture for both languages |
+| The list of development trials missed eight BTC 2024-12-01 runs in an agent worktree, one of them reported as lost, and checks in temporary directories | All are listed with their results. `--extra-root` adds run directories, and `required` runs must be found | Missing root refused; one run in two roots listed once |
+| An ablation's IC was shown once the primary arms had run | It also waits for the ablation's own AS+ML run | Four `result` lines added one at a time |
+| The tracked test ledger made the tree dirty, so a second signal run was refused | That one file is excluded, as in `mmsim` | Real git repository, also with a similarly named file |
+| Bootstrap seed and resample count were not registered | Part of `claim` (10,000 resamples) | Wrong or missing values refused |
+
+**Signal check** (dev day BTC 2025-03-01, run `20261215T181025Z_signal-validity_BTCUSDT_20250301`). At 20,000 random grid times, `obi_1` agrees exactly and the label to within 2·10⁻¹⁵. On these times the IC of `obi_1` is 0.445 and that of the LightGBM forecast 0.461 (HAC standard errors 0.009), the same with pipeline and recomputed values; over the whole day they are 0.440 and 0.452. If the label starts 6 ms after the forecast, they are 0.442 and 0.457. Lookahead in `obi_1` or in the label is therefore ruled out on these times. **Limits:** only `obi_1` and the two labels were recomputed independently. The other 21 features of the LightGBM forecast were not, so its IC is checked only on the label side. The `.evt` reader and the IC function are shared with the pipeline, so an error in either would show in both. The check does not show that the signal can be traded after fees, and this day was used for development.
 
 **M11 tests (browser simulator):**
 - **doctest** (`cpp/tests/test_backtest.cpp`, 3 cases): determinism, the trace not affecting the run, signal use (α = 0, stale, no lookahead), refusal of corrupt slices.
@@ -512,8 +535,16 @@ Known from the design, and to be expanded with evidence:
 | 2026-12-15 | M9: level index is a paged array over the whole price range | A larger hash table; Fibonacci hashing | Two reads and no probing, whatever the day's price range. Costs 2 MB plus 32 KB per 4,096-tick page in use. |
 | 2026-12-15 | M9: phantom orders are not in the engine's id map; `l3_synth` reaches them by pool reference | Keep every order in the map | Only the synthesiser touches them, always after walking the level, so the map cost cache misses for nothing. The v0 engine still uses ids, so the differential test also checks this shortcut. |
 | 2026-12-15 | M9: cache prefetch through one small header, with a no-op fallback | No prefetch; intrinsics in the engine | A hint cannot change results, and the core still builds with any C++20 compiler. |
+| 2026-12-15 | The experiment ID of a signal run is a hash of its model configuration | A chosen name checked against the prereg | A name can be changed to hide a repeat. `mmsim` derives its ID in the same way. |
+| 2026-12-15 | Test-day IC is computed later from the stored `.sig` files, once both primary arms have finished | Compute it and only suppress the printout; drop the test-day IC | A number that was never computed cannot leak through a log or a file. Scoring the stored predictions is no second use of the model. |
+| 2026-12-15 | Only symbols starting with `SYN` may use another ledger on non-dev days, and their files must be marked as synthetic | A `--synthetic` flag | A flag would also open real days. Unknown symbols count as real. |
+| 2026-12-15 | Selections that share a name must share the model; another model or horizon needs its own selection | Check this only when `mmsim` runs | The mistake is found at the freeze, not after the first test day. |
+| 2026-12-15 | The headline claim needs both the block-bootstrap interval and the exact day-level Wilcoxon test | Either one; the bootstrap alone | With 8 dates the minute bootstrap leans on asymptotics, and the Wilcoxon test alone ignores the size of the difference. Requiring both can only lower the false-positive rate. |
+| 2026-12-15 | Development trials are collected by a script; purposes are written by hand in `configs/dev_trial_notes.json` | A list kept by hand | A run without a purpose stops the script, so no trial is left out silently. |
+| 2026-12-15 | BLAKE2b for Python input hashes | SHA-256 as in `mmsim` | `data/hashes.json` already holds BLAKE2b hashes of the data files, so nothing has to be hashed twice. |
 | 2026-12-15 | M10: `export_site.py` writes every published result into one schema with a run ID and a `stage` (development or test). The site build checks each field and refuses unknown ones, a development day labelled as test, and any series finer than 10 minutes | One file format per chart; a check in Python only | One schema lets the final test result appear without new page code, and the page says pending until then. A check in the build also covers files edited by hand. |
 | 2026-12-15 | Development studies are not shown on the site; they stay in this report and `results/summary/` | Results explorer of the AS tuning runs on the Evaluation page | The site is for results worth reporting. The tuning study (`20261215T133048Z_tune-as1`, no eligible setting profitable) is documented in `results/summary/dev_tuning_as.md`. |
+| 2026-12-15 | The ledger's `signal` line ties a model to its fold; variants are compared by model configuration, not by name | Encode the fold in the model ID of the `.sig`; compare selection names | The line is written by the run that trained the model and cannot be edited into a selection file. Ablations that change only the execution share the primary's model. |
 
 ## 14. Timeline
 
@@ -534,6 +565,7 @@ Known from the design, and to be expanded with evidence:
 | M5 dev-day tuning, AS only | 2026-12-15 | (uncommitted) | `tune.py`; 264 full-day runs on d1-d4 in 119 min; no eligible setting profitable at base fees (run `20261215T133048Z_tune-as1`) |
 | Walk-forward blockers removed | 2026-12-15 | (uncommitted) | bp settings in `mmsim`, validation stage, grid and fill-target checks, dev-ledger rule; 141 C++ cases (debug and ASan) and 160 pytest cases pass; no test day was run |
 | M9 part 1: full-day backtest speed and memory | 2026-12-15 | (worktree branch) | Streaming replay, 3.9x faster and 141 MiB instead of 2.7 GB on BTC 2024-12-01 (preliminary), bit-identical; 148 C++ cases pass in debug and ASan. M9 not ticked |
+| Audit fixes before the freeze | 2026-12-15 | (worktree branch) | Signal runs bound to the prereg, withheld test-day metrics, fixed dev dates, gap key, full hashes, record of development trials, signal check; after the re-audit, models tied to their fold and a complete trial list; 144 C++ cases (debug and ASan) and 225 pytest cases pass; no test day was run |
 
 ## 15. Future work
 *Collected as the project progresses.* Initial ideas:

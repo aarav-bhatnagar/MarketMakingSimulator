@@ -550,6 +550,7 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         // Fail before any work; the check that counts is repeated under the ledger lock.
         int n_previous = 0;
         if (!app::check_ledger(ledger_path, ledger_line, n_previous, err)) return refuse(err);
+        if (!app::check_signal_line(ledger_path, plan, sym, err)) return refuse(err);
     }
     DayScan scan;
     switch (app::scan_day(src, scan, err)) {

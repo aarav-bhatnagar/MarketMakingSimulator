@@ -2,7 +2,9 @@
 
 ``{SYM}_{YYYYMMDD}.npy``: ``<f8`` 2-D array (n_samples, n_cols).
 ``{SYM}_{YYYYMMDD}.json``: {"symbol", "date", "tick_size", "lot_size", "grid_ms", "n_samples",
-"columns", "warmup_end_ts_us", "featdump_version", "gaps" (optional: [[start_us, end_us], ...])}.
+"columns", "warmup_end_ts_us", "featdump_version", "gaps_us": [[start_us, end_us], ...]}; see
+SPEC 6.1. ``gaps_us`` is required (empty on a day without gaps): without it, labels that span
+a reconnect gap could not be dropped.
 
 Columns are always looked up by NAME from the sidecar, never by position.
 """
@@ -35,7 +37,7 @@ FEATURE_SETS: dict[str, tuple[str, ...]] = {
 }
 
 REQUIRED_META_KEYS = ("symbol", "date", "tick_size", "lot_size", "grid_ms", "n_samples", "columns",
-                      "warmup_end_ts_us", "featdump_version")
+                      "warmup_end_ts_us", "featdump_version", "gaps_us")
 
 _NAME_RE = re.compile(r"^([A-Z0-9]+)_(\d{8})\.npy$")
 
@@ -71,9 +73,8 @@ class FeatureDay:
 
     @property
     def gaps(self) -> np.ndarray:
-        """(k, 2) int64 [start_us, end_us] reconnect gaps (optional sidecar key "gaps")."""
-        g = np.asarray(self.meta.get("gaps", []), dtype=np.int64).reshape(-1, 2)
-        return g
+        """(k, 2) int64 [start_us, end_us] reconnect gaps."""
+        return np.asarray(self.meta["gaps_us"], dtype=np.int64).reshape(-1, 2)
 
     @property
     def ts_us(self) -> np.ndarray:

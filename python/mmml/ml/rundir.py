@@ -11,6 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
+from mmml.data.hashes import blake2b_file, cached_blake2b
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_RUNS_DIR = REPO_ROOT / "results" / "runs"
 DEFAULT_PREREG = REPO_ROOT / "configs" / "prereg.json"
@@ -20,16 +22,26 @@ _MB = 1 << 20
 
 
 def file_hash(path: Path) -> dict:
-    """SPEC 9 input hash: size + SHA-256 of the first and last 1 MB."""
+    """SPEC 9 input hash: size and BLAKE2b of the whole file (cached for files under data/)."""
     path = Path(path)
-    size = path.stat().st_size
+    return {"path": str(path), "size": path.stat().st_size, "blake2b": cached_blake2b(path)}
+
+
+def matches_hash(path: Path, rec: dict) -> bool:
+    """Is ``path`` the file that ``rec`` (from ``file_hash``) describes? Dev runs before
+    2026-12-15 recorded the SHA-256 of the first and last 1 MB instead; those still compare."""
+    path = Path(path)
+    if path.stat().st_size != rec["size"]:
+        return False
+    if "blake2b" in rec:
+        return blake2b_file(path) == rec["blake2b"]
     h = hashlib.sha256()
     with open(path, "rb") as f:
         h.update(f.read(_MB))
-        if size > _MB:
-            f.seek(max(_MB, size - _MB))
+        if rec["size"] > _MB:
+            f.seek(max(_MB, rec["size"] - _MB))
             h.update(f.read(_MB))
-    return {"path": str(path), "size": size, "sha256_head_tail_1mb": h.hexdigest()}
+    return h.hexdigest() == rec["sha256_head_tail_1mb"]
 
 
 def git_info(repo: Path = REPO_ROOT) -> dict:
@@ -40,7 +52,8 @@ def git_info(repo: Path = REPO_ROOT) -> dict:
         except (OSError, subprocess.SubprocessError):
             return None
 
-    status = run("status", "--porcelain")
+    # The test ledger is tracked and grows with every run, so it alone does not count (as in mmsim).
+    status = run("status", "--porcelain", "--", ".", ":(exclude)results/test_ledger.jsonl")
     return {"commit": run("rev-parse", "HEAD") or "unknown", "dirty": bool(status) if status is not None else None}
 
 

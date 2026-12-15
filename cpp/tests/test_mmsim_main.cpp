@@ -102,7 +102,15 @@ struct Repo {
                       {"q_max_units", 5},
                       {"k_method", "fake"},
                       {"primary_metric", "fake"},
-                      {"ablations", {{"slow", {{"config", {{"exec", {{"entry_latency_us", 50000}}}}}}}}}};
+                      {"model", {{"model", "fake"}}},
+                      {"claim", {{"rule", "both"}}},
+                      {"sim_seeds", {1}},
+                      {"dev_days", {{"20250301", "fake"}}},
+                      {"dev_trials", {{{"run_id", "fake"}}}},
+                      {"ablations",
+                       {{"slow", {{"config", {{"exec", {{"entry_latency_us", 50000}}}}}}},
+                        {"late", {{"selection", "late"}}},
+                        {"obi", {{"selection", "obi"}, {"model", {{"features", "obi"}}}}}}}};
         write_text(root / ".gitignore", "data/\nresults/*\n!results/test_ledger.jsonl\n");
         write_text(cfg_path, cfg.dump(2));
         write_text(prereg_path, prereg.dump(2));
@@ -228,11 +236,22 @@ struct Repo {
     }
 
     [[nodiscard]] fs::path ledger_path() const { return root / "results/test_ledger.jsonl"; }
+    // The lines that mmsim wrote (log_signal stands in for the Python side).
     [[nodiscard]] std::vector<json> ledger() const {
         std::vector<json> v;
         std::ifstream in(ledger_path());
         for (std::string l; std::getline(in, l);) v.push_back(json::parse(l));
+        std::erase_if(v, [](const json& e) { return e["stage"] == "signal"; });
         return v;
+    }
+    // A line of walkforward: the model was trained for this test day.
+    void log_signal(std::uint32_t day, const std::string& model, const char* variant = "primary") const {
+        std::ofstream(ledger_path(), std::ios::binary | std::ios::app)
+            << json{{"exp_id", "sig-fake"}, {"stage", "signal"}, {"symbol", "TEST"}, {"day", day}, {"git_commit", "a"},
+                    {"prereg_sha256", app::sha256_file(prereg_path)}, {"run_id", "fake"}, {"rerun_reason", nullptr},
+                    {"timestamp_utc", "t"}, {"n_previous", 0}, {"model_sha256", model}, {"variant", variant}}
+                   .dump()
+            << '\n';
     }
     [[nodiscard]] std::size_t n_run_dirs() const {
         std::error_code ec;
@@ -281,6 +300,11 @@ TEST_CASE("mmsim main: a test day that differs from the frozen files is refused,
     j = r.prereg;
     j["primary_config"]["as"]["gamma"] = 0.002;
     CHECK_REFUSED(r.run_with({"--prereg", r.variant("p.json", j)}), "must not set /as/gamma");
+    for (const char* k : {"model", "claim", "sim_seeds", "dev_days", "dev_trials"}) {
+        j = r.prereg;
+        j.erase(k);
+        CHECK_REFUSED(r.run_with({"--prereg", r.variant("p.json", j)}), std::string("prereg: missing ") + k);
+    }
 
     // The run itself.
     CHECK_REFUSED(r.run_with({"--minutes", "2"}), "minutes");
@@ -412,6 +436,7 @@ TEST_CASE("mmsim main: signal, ablation and fill-matched arms are separate exper
     const Repo r;
     const std::string fm_arm = "/arm=fill_matched";
     CHECK_REFUSED(r.run_with({"--set", fm_arm, "--set", "/fill_matched/target_fills=5"}), "no finished AS+ML run");
+    r.log_signal(kTestDate, kModelSha);
     REQUIRE(r.run_with(r.ml()).code == 0);
     REQUIRE(r.run_with({"--ablation", "slow", "--set", "/exec/entry_latency_us=50000"}).code == 0);
     REQUIRE(r.run_with({"--set", "/arm=flat"}).code == 0);
@@ -474,8 +499,32 @@ TEST_CASE("mmsim main: a selection must lie on valid grids") {
     CHECK(r.n_run_dirs() == 0);
 }
 
+TEST_CASE("mmsim main: the model must be the one trained for the fold") {
+    const Repo r;
+    const std::string other = "02" + std::string(kModelSha).substr(2);
+    CHECK_REFUSED(r.run_with(r.ml()), "no signal line of TEST 20250401");  // never logged
+    // The next fold's model: its validation-day .sig carries this day's header, but the model
+    // was stopped early on this day. A selection that names it passes every other check.
+    r.log_signal(20250501, kModelSha);
+    CHECK_REFUSED(r.run_with(r.ml()), "no signal line of TEST 20250401");
+    // An ablation's model with the same horizon, named by the primary selection.
+    r.log_signal(kTestDate, kModelSha, "obi");
+    r.log_signal(kTestDate, other);
+    CHECK_REFUSED(r.run_with(r.ml()), "no signal line of TEST 20250401");
+    CHECK(r.ledger().empty());
+    CHECK(r.n_run_dirs() == 0);
+    // Another variant with the primary's model configuration may stand in for the primary, and
+    // the ablation may use its own model (same settings here, hence the reason).
+    r.log_signal(kTestDate, kModelSha, "late");
+    CHECK(r.run_with(r.ml()).code == 0);
+    json j = r.selection;
+    j["selection"] = "obi";
+    CHECK(r.run_with(r.ml({"--ablation", "obi", "--selection", r.variant("s.json", j), "--rerun-reason", "x"})).code == 0);
+}
+
 TEST_CASE("mmsim main: the validation stage, with settings in basis points") {
     const Repo r(true);
+    r.log_signal(kTestDate, kModelSha);
     const std::string gamma1 = "/as/gamma_bp=0.001";
     // Never tuned on before it is tested: no run, one arm, an unfinished run.
     CHECK_REFUSED(r.tune({}), "cannot be tuned on before it is tested");
@@ -493,6 +542,11 @@ TEST_CASE("mmsim main: the validation stage, with settings in basis points") {
     const Outcome ok = r.tune({"--set", gamma1});
     INFO(ok.err);
     REQUIRE(ok.code == 0);
+    // The model that is tuned here belongs to the next test day.
+    CHECK_REFUSED(r.tune(r.ml()), "no signal line of TEST 20250501");
+    r.log_signal(20250501, kModelSha, "obi");
+    CHECK_REFUSED(r.tune(r.ml()), "no signal line of TEST 20250501");
+    r.log_signal(20250501, kModelSha);
     REQUIRE(r.tune(r.ml()).code == 0);
     std::vector<json> l = r.ledger();
     REQUIRE(l.size() == 6);
@@ -537,6 +591,11 @@ TEST_CASE("mmsim main: the validation stage, with settings in basis points") {
     j["strategies"]["as"]["gamma_bp"] = 0.001;
     CHECK_REFUSED(r.run_with({"--selection", r.variant("s.json", j), "--set", gamma1, "--rerun-reason", "x"}),
                   "the selection file changed after");
+    // Nor can an ablation's own selection appear for the first time.
+    j = r.selection;
+    j["selection"] = "late";
+    CHECK_REFUSED(r.run_with({"--ablation", "late", "--selection", r.variant("s.json", j), "--rerun-reason", "x"}),
+                  "selection: \"late\" was first used after TEST 20250401");
     write_text(r.root / "stray.txt", "x");
     CHECK_REFUSED(r.tune({"--set", "/as/extra_half_spread_bps=1"}), "working tree is not clean");
     CHECK(r.ledger().size() == 6);
