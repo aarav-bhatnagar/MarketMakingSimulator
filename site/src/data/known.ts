@@ -1,27 +1,18 @@
-// Numbers the page may state before results.json exists. Each one is real and
-// cites where it was logged. Headline research numbers (Sharpe, CIs, orders/s,
-// add-order latency) are NOT here: they stay as visible placeholders until a
-// logged run fills them via results.json (M8-M10).
+// Numbers the pages state directly. Each one cites where it was logged. Trading results are
+// not here: they can only come from results.json, with a run ID.
 
 export const KNOWN = {
-  /** docs/PROJECT.md §6.1 (M2): `validate` on all 24 days. */
-  l2Validation: {
-    mismatches: 0,
-    batchEnds: '112.4M',
-    days: 24,
-    source: 'docs/PROJECT.md §6.1, M2 validate run',
-  },
-  /** docs/PROJECT.md §10 (M2): bench, `apply` with I/O excluded, median over 24 files. */
-  l2Throughput: {
-    text: '≈94M',
-    unit: 'events/s',
-    preliminary: true,
-    note: 'preliminary, re-measured at M9',
-    source: 'docs/PROJECT.md §10, M2 bench (median over 24 files, I/O excluded)',
-  },
-  /** docs/PROJECT.md §10 (M2): same two days, fast book vs std::map reference. */
-  vsReference: {
-    text: '≈16×',
-    source: 'docs/PROJECT.md §10, M2 bench (128.0M vs 8.0M events/s on the same two days)',
-  },
+  /** docs/PROJECT.md §8: `validate` on all 24 days. */
+  l2Validation: { mismatches: 0, batchEnds: '112.4M', days: 24 },
+} as const
+
+export const EVIDENCE = {
+  /** results/summary/data_summary.md: 2,664,257,228 */
+  events: '2.66 bn',
+  batchEnds: '112.4 million',
+  /** docs/PROJECT.md §8: ETH 2025-11-01 rebuilt from the raw CSV files */
+  rowCheck: '71.6 million',
+  /** docs/PROJECT.md §8 */
+  cppTests: 156,
+  pyTests: 254,
 } as const

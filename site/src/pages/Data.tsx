@@ -3,10 +3,8 @@ import { Figure, LazyFigure } from '../components/Figure'
 import { Term } from '../components/Glossary'
 import { ForPractitioners, Stats, Table } from '../components/Prose'
 import { DetailPage } from '../components/Shell'
-import { KNOWN } from '../data/known'
 import type { Dataset } from '../data/types'
 import { useDataset } from '../lib/dataset'
-import { pageHref } from '../lib/site'
 
 const LatencyChart = lazy(() => import('../figures/LatencyChart'))
 
@@ -17,13 +15,9 @@ const ms = (us: number) => (us / 1000).toFixed(1)
 function stats(d: Dataset | null) {
   if (!d) return null
   const of = (s: string) => d.days.filter((x) => x.symbol === s)
-  const del = (s: string) =>
-    pct(of(s).reduce((a, x) => a + x.n_level_deletes, 0) / of(s).reduce((a, x) => a + x.n_book, 0))
   const p50 = d.days.map((x) => x.feed_latency_p50_us)
   return {
     trades: pct(d.totals.n_trades / d.totals.n_events, 1),
-    delBtc: del('BTCUSDT'),
-    delEth: del('ETHUSDT'),
     lo: ms(Math.min(...p50)),
     hi: ms(Math.max(...p50)),
     btc: of('BTCUSDT')[0],
@@ -41,16 +35,16 @@ export function Data() {
       headline="The market, replayed as it was received"
       summary={
         <>
-          Tardis.dev’s free samples of Binance USDT-M perpetuals: every <Term k="book">order-book</Term> update and trade, stamped
-          by the exchange and again on receipt. <a href={pageHref('home', '#fig-4')}>Figure 4 of the overview</a> shows the size of each day.
+          Every <Term k="book">order-book</Term> update and trade in Binance’s BTC and ETH perpetual futures, stamped by the exchange and again on
+          receipt. The source is Tardis.dev’s free samples: the first day of each month.
         </>
       }
     >
       <Stats
         items={[
-          { v: data ? `${(data.totals.n_events / 1e9).toFixed(2)} bn` : '…', k: 'events in total' },
-          { v: s?.trades ?? '…', k: 'of events are trades' },
-          { v: KNOWN.l2Validation.mismatches, k: `mismatches with a reference book in ${KNOWN.l2Validation.batchEnds} checks` },
+          { v: data ? `${(data.totals.n_events / 1e9).toFixed(2)} bn` : '…', k: 'events on 24 symbol-days' },
+          { v: s?.trades ?? '…', k: 'of them are trades; the rest change the book' },
+          { v: '12', k: 'dates, one a month: few days to judge a strategy on' },
         ]}
       />
       <section aria-labelledby="lat-h">
@@ -58,10 +52,10 @@ export function Data() {
           <h2 id="lat-h">Information arrives late, by a varying amount</h2>
           <p>
             The median delay from exchange to receipt was {s?.lo ?? '…'} to {s?.hi ?? '…'} ms per day. The simulator replays the
-            recorded timestamps instead of assuming a delay.
+            recorded delay of every message, so a decision never uses something we had not yet received.
           </p>
         </div>
-        <Figure n="1.1" caption="Feed latency and feed reconnects on each day, December 2024 to November 2025.">
+        <Figure n="1.1" caption="Delay of market data on each day, with the number of feed reconnects below. For the slowest 1% of messages the delay was at least 1.8 to 4.9 times the median, depending on the day.">
           {ds === 'error' ? (
             <div className="fig-placeholder" style={{ aspectRatio: 3 }} role="alert">
               <span>Could not load data/dataset.json.</span>
@@ -84,19 +78,14 @@ export function Data() {
           title="Data rules"
           columns={['Issue', 'Rule']}
           rows={[
-            ['Reconnects', 'The book is rebuilt from each new snapshot. Inside a gap our orders are cancelled, nothing fills and no features are sampled.'],
+            ['Reconnects', 'The book is rebuilt from each new snapshot. Inside a gap our orders are cancelled, nothing fills and no model inputs are sampled.'],
             ['Two clocks', 'Decisions use receipt time. Orders meet the market on exchange time.'],
-            ['Separate days', 'Days are a month apart and simulated on their own. Change between months is part of what is measured.'],
-            ['Deleted levels', `${s?.delBtc ?? '…'} of BTC and ${s?.delEth ?? '…'} of ETH book updates remove a price level outright.`],
+            ['Separate days', 'Days are a month apart, so each is simulated on its own and ends without a position.'],
             ['Price grid', <>One <Term k="tick" /> is {s?.btc.tick_size ?? '…'} for BTC and {s?.eth.tick_size ?? '…'} for ETH. One lot is {s?.btc.lot_size ?? '…'} of either coin.</>],
           ]}
         />
-        <ForPractitioners title="What has been verified">
+        <ForPractitioners title="How gaps are found, and the limit of it">
           <ul>
-            <li>
-              The fast L2 book equals a <code>std::map</code> reference at all {KNOWN.l2Validation.batchEnds} batch ends of the{' '}
-              {KNOWN.l2Validation.days} symbol-days, in best prices and the top ten levels.
-            </li>
             <li>
               A gap runs from the last ordinary book row before a mid-day snapshot to the end of that snapshot block (A1-S4).
               Windowed features reset at every block.

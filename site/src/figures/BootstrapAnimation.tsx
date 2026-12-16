@@ -211,16 +211,16 @@ function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
   })
   if (narrow) text(ctx, 'resamples: ' + fr.done + ' / 200', 780, 26, { size: 13, fill: C.ink, family: mono })
   else
-    text(ctx, 'resamples: ' + fr.done + ' of 200 shown (real analysis: 10,000)', 1060, 26, {
+    text(ctx, 'resamples: ' + fr.done + ' of 200 shown', 1060, 26, {
       size: 13,
       fill: C.ink,
       family: mono,
       anchor: 'end',
     })
   line(ctx, 40, 38, 1060, 38, C.rule, 1)
-  text(ctx, 'OBSERVED · 1-MINUTE NET PNL · 4 TEST DAYS', 40, narrow ? 57 : 60, { size: 12, fill: C.muted, ls: 0.06, short: 'OBSERVED · 1-MIN NET PNL' })
+  text(ctx, 'SYNTHETIC PROFIT PER MINUTE · 4 DAYS', 40, narrow ? 57 : 60, { size: 12, fill: C.muted, ls: 0.06, short: 'SYNTHETIC PROFIT PER MIN' })
   for (let d = 0; d < 4; d++)
-    text(ctx, 'TEST DAY ' + (d + 1), xT(d * S.M), narrow ? 83 : 80, { size: 11, fill: C.muted, family: mono, short: 'DAY ' + (d + 1) })
+    text(ctx, 'DAY ' + (d + 1), xT(d * S.M), narrow ? 83 : 80, { size: 11, fill: C.muted, family: mono, short: 'DAY ' + (d + 1) })
 
   let sx0 = 0
   let sx1 = 0
@@ -413,7 +413,7 @@ function drawBoot(ctx: CanvasRenderingContext2D, S: Sim, f: number) {
   text(ctx, '2.5th / 97.5th percentile', 836, 450, lg)
   text(
     ctx,
-    'Illustrative data; the real analysis uses 10,000 resamples and paired indices for ΔSharpe. Days are shortened to 60 synthetic minutes here.',
+    'Synthetic data, days shortened to 60 minutes. The specification calls for 10,000 resamples and the same blocks for both strategies.',
     40,
     473,
     { size: 12, fill: C.ink3 },
@@ -453,7 +453,7 @@ export default function BootstrapAnimation() {
           ref={canvasRef}
           className="fig-canvas"
           role="img"
-          aria-label={`Animated illustration of the stationary block bootstrap on illustrative data. Top: a synthetic, autocorrelated 1-minute PnL series over four test days separated by day boundaries. Random blocks of geometric length (mean ${S.meanL} minutes), never crossing a day boundary, are highlighted and copied in order into a resample strip below. Each finished resample adds one dot to a histogram of resampled Sharpe ratios on the right; after 200 resamples the 2.5th and 97.5th percentiles are marked as a 95 percent confidence interval from ${f3(S.ciLo)} to ${f3(S.ciHi)}.`}
+          aria-label={`Animated illustration of the stationary block bootstrap on illustrative data. Top: a synthetic, autocorrelated 1-minute PnL series over four days separated by day boundaries. Random blocks of geometric length (mean ${S.meanL} minutes), never crossing a day boundary, are highlighted and copied in order into a resample strip below. Each finished resample adds one dot to a histogram of resampled Sharpe ratios on the right; after 200 resamples the 2.5th and 97.5th percentiles are marked as a 95 percent confidence interval from ${f3(S.ciLo)} to ${f3(S.ciHi)}.`}
         />
       </div>
       <div className="fig-ctl">

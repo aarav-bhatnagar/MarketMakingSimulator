@@ -15,10 +15,10 @@ const GAP = 122
 const TOP = 6 // y of the first plate's back corner
 
 const LAYERS: { key: PageKey; text: string }[] = [
-  { key: 'data', text: 'Binance books, replayed event by event.' },
-  { key: 'engine', text: 'Price-time queues, latency and fees.' },
-  { key: 'strategy', text: 'Avellaneda–Stoikov, plus one LightGBM term.' },
-  { key: 'evaluation', text: 'Walk-forward days, paired bootstrap.' },
+  { key: 'data', text: 'Binance books, as they were received.' },
+  { key: 'engine', text: 'Queues, delays and fees decide every fill.' },
+  { key: 'strategy', text: 'Where to place an order, given a forecast.' },
+  { key: 'evaluation', text: 'Unseen days, each used once.' },
 ]
 
 const cx = 176

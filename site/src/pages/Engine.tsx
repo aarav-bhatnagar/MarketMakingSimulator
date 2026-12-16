@@ -2,7 +2,6 @@ import { Figure } from '../components/Figure'
 import { Term } from '../components/Glossary'
 import { ForPractitioners, Table } from '../components/Prose'
 import { DetailPage } from '../components/Shell'
-import { KNOWN } from '../data/known'
 import { CancelModels, OrderLife } from '../figures/Execution'
 import { pageHref } from '../lib/site'
 
@@ -13,8 +12,8 @@ export function Engine() {
       headline="A fill has to be earned"
       summary={
         <>
-          Exchange liquidity is rebuilt as individual orders, and our quotes queue behind them in price-time{' '}
-          <Term k="queue">priority</Term>. <a href={pageHref('home', '#fig-5')}>Figure 5 of the overview</a> shows the queue at work.
+          The other orders at each price are rebuilt one by one, and ours waits behind them under <Term k="queue">queue
+          priority</Term>: best price first, then first come, first served. Whether waiting beats paying the spread depends on this being right.
         </>
       }
     >
@@ -22,11 +21,11 @@ export function Engine() {
         <div className="dsec">
           <h2 id="life-h">A cancelled quote can still be hit</h2>
           <p>
-            Orders and cancels take 5 ms, with jitter, to reach the exchange. Until the cancel arrives, a trade can fill the old
+            Orders and cancels are assumed to take 5 ms to reach the exchange. Until the cancel arrives, a trade can fill the old
             quote.
           </p>
         </div>
-        <Figure n="2.1" caption="The life of one quote on the exchange clock. Widths are schematic.">
+        <Figure n="2.1" caption="The life of one order at the exchange. Losses hide in the red part: we no longer want the order, but it can still fill.">
           <OrderLife />
         </Figure>
       </section>
@@ -34,17 +33,17 @@ export function Engine() {
         <div className="dsec">
           <h2 id="cm-h">The main assumption: where cancels occur</h2>
           <p>
-            The feed shows that size left a level, not which orders left. Uniform removal may move us forward too fast, so results
-            will be rerun under all three models.
+            The data shows that size left a price, not which orders left. We cannot observe the answer, so any result will be rerun under all three
+            assumptions. <a href={pageHref('simulator', '#step-6')}>Step 6 of the simulator</a> shows the effect.
           </p>
         </div>
-        <Figure n="2.2" caption="10 lots ahead of our order and 10 behind, after 5 are cancelled. Uniform is shown at its expected value.">
+        <Figure n="2.2" caption="Our order had 10 lots ahead and 10 behind, then 5 were cancelled. Depending on the assumption, 5 to 10 are still ahead.">
           <CancelModels />
         </Figure>
       </section>
       <section aria-labelledby="rules-h">
         <div className="dsec">
-          <h2 id="rules-h">Rules and structures</h2>
+          <h2 id="rules-h">No free fills, no free exit</h2>
           <p>Fees and closing costs are charged in full. The market’s reaction to our orders is not modelled.</p>
         </div>
         <div className="two">
@@ -52,8 +51,8 @@ export function Engine() {
             title="Execution rules"
             columns={['Effect', 'Rule']}
             rows={[
-              ['Fees', <><Term k="maker">Maker</Term> 2.0 bp, taker 5.0 bp; sensitivity runs at 0 and −0.5 bp.</>],
-              ['Post-only', 'An order that would cross on arrival is rejected and counted.'],
+              ['Fees', <><Term k="maker">Maker</Term> 2.0 bp, taker 5.0 bp (<Term k="bp">bp</Term>: 0.01% of the value).</>],
+              ['Late quotes', 'An order that would trade at once on arrival is refused and counted (post-only).'],
               ['Order size', 'At most 5% of the median size at the best price.'],
               ['End of day', 'Closing a position pays the taker fee and the cost of walking the book.'],
             ]}
@@ -88,34 +87,9 @@ export function Engine() {
               of such fills is reported.
             </li>
             <li>
-              <b>Random numbers (A1-S10)</b> are keyed by event, so both strategies see the same cancel draw for the same event. The
-              Sharpe difference is reported over at least five seeds.
+              <b>Random numbers (A1-S10)</b> are keyed by event, so two strategies see the same cancel draw for the same event. The
+              comparison will be repeated over at least five seeds.
             </li>
-            <li>
-              The engine is checked against a <code>std::map</code> and <code>std::list</code> reference by randomised differential
-              tests.
-            </li>
-            <li>
-              L2 book reconstruction runs at {KNOWN.l2Throughput.text} {KNOWN.l2Throughput.unit}, I/O excluded. This is preliminary,
-              will be re-measured, and is not the speed of the full simulator.
-            </li>
-          </ul>
-        </ForPractitioners>
-        <ForPractitioners title="The browser demonstration">
-          <ul>
-            <li>
-              The matching engine, execution model and quoting loop are the same source files as in the study. On the synthetic
-              market the WebAssembly build was bit-identical to the native one in four configurations.
-            </li>
-            <li>
-              The market has 16 simulated minutes and 241,866 events (seed 11). The first 5 minutes set the order size and the
-              fill-rate parameter k. Prices and sizes are in arbitrary units.
-            </li>
-            <li>
-              The signal is a formula, not the trained model: 2 × (B − A) / (B + A) ticks, with B and A the sizes on the best five
-              bid and ask levels. The market is built so that this imbalance has some predictive value.
-            </li>
-            <li>The quoter ignores its fee, so the maker fee changes profit but not the quotes.</li>
           </ul>
         </ForPractitioners>
       </section>

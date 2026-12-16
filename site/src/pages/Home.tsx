@@ -62,12 +62,12 @@ export function Home() {
         <div className="wrap hero-text">
           <h1 id="title">
             Learning to quote
-            <span>Order-book signals for Avellaneda–Stoikov market making</span>
+            <span>Order-book signals and the cost of trading</span>
           </h1>
           <div className="hero-ask">
             <p>
-              Does a one-second price forecast raise a market maker’s profit after <Term k="latency" />,{' '}
-              <Term k="queue">queue position</Term> and fees?
+              When a trade has to be made anyway, can signals in the <Term k="book">order book</Term> lower its cost, by showing when to{' '}
+              <Term k="cross">pay the spread</Term> and when to <Term k="rest">wait</Term>?
             </p>
             <div className="byline">Aarav Bhatnagar · Working paper, December 2026</div>
           </div>
@@ -80,16 +80,19 @@ export function Home() {
         <span id="contents" className="anchor" />
         <div className="system">
           <div>
-            <h2 id="system-h">One event loop, four layers</h2>
+            <h2 id="system-h">A real exchange, replayed event by event</h2>
             <Stats
               items={[
-                { v: data ? `${(data.totals.n_events / 1e9).toFixed(2)} bn` : '…', k: 'order-book and trade events' },
-                { v: data ? data.totals.symbol_days : '…', k: 'symbol-days of BTC and ETH' },
-                { v: KNOWN.l2Validation.mismatches, k: `book mismatches in ${KNOWN.l2Validation.batchEnds} checks` },
+                { v: data ? `${(data.totals.n_events / 1e9).toFixed(2)} bn` : '…', k: 'real order-book changes and trades' },
+                { v: data ? data.totals.symbol_days : '…', k: 'days: BTC and ETH on twelve dates' },
+                { v: KNOWN.l2Validation.mismatches, k: `differences from an independent book, checked ${KNOWN.l2Validation.batchEnds} times` },
               ]}
             />
+            <a className="more" href={pageHref('evidence')}>
+              What was checked, and what the audits found
+            </a>
           </div>
-          <Figure n={3} caption="The system, exploded. Select a layer for its method.">
+          <Figure n={3} caption="Each layer feeds the one below it. Select a layer for its method.">
             <LazyFigure ratio={1.5} label="Figure 3">
               <Stack3D />
             </LazyFigure>
@@ -101,12 +104,12 @@ export function Home() {
         id="data"
         n="1"
         page="data"
-        link="Data and order book"
+        link="How the data is handled"
         old={['s2']}
         title="Billions of events, but only twelve dates"
-        text="Every order-book change and trade on the first of each month: ample for testing an engine, a small sample for statistics."
+        text="Every order-book change and trade on the first of each month: ample for testing an engine, few days for judging a strategy."
       >
-        <Figure n={4} caption="Events per symbol-day, from the converter’s statistics.">
+        <Figure n={4} caption="One block is one day of one symbol. The busiest day has three times the events of the quietest.">
           {ds === 'error' ? (
             <div className="fig-placeholder" style={{ aspectRatio: 2.2 }} role="alert">
               <span>Could not load data/dataset.json.</span>
@@ -125,12 +128,12 @@ export function Home() {
         id="engine"
         n="2"
         page="engine"
-        link="Matching engine and execution"
+        link="How a fill is decided"
         old={['s3']}
         title="A quote has to wait its turn"
-        text="Filling a quote on touch overstates profit. Here it joins the back of the queue and fills only after the volume ahead has traded or cancelled."
+        text="Counting a trade as soon as the price touches our order overstates profit. Here it joins the back of the queue and fills only after the orders ahead have traded or been cancelled."
       >
-        <Figure n={5} illustrative caption="Price-time priority. The outlined order is ours; the front of each queue is at the bottom.">
+        <Figure n={5} illustrative caption="Send a trade or a cancel and watch the volume ahead of our order, outlined. The front of each queue is at the bottom.">
           <LazyFigure ratio={1.9} label="Figure 5">
             <QueueTowers3D />
           </LazyFigure>
@@ -141,17 +144,17 @@ export function Home() {
         id="strategy"
         n="3"
         page="strategy"
-        link="Strategy and signal"
+        link="The decision and the signal"
         old={['s4', 's5']}
-        title="One extra term moves the quote out of the way"
+        title="A forecast shifts where an order should rest"
         text={
           <>
-            Avellaneda–Stoikov leans against <Term k="inventory">inventory</Term> but has no view on direction. The forecast adds
-            αŝs; at α = 0 the original model returns exactly.
+            The setting is market making. The classic rule shifts its quotes to shed <Term k="inventory">inventory</Term> but has no view on where
+            the price is going; a forecast adds one.
           </>
         }
       >
-        <Figure n={6} illustrative caption="The quoting rule on one price ladder. The forecast shifts the centre of the quotes, not the spread formula.">
+        <Figure n={6} illustrative caption="Raise the forecast: both quotes move with it, while the distance between them keeps its formula.">
           <LazyFigure ratio={1.9} label="Figure 6">
             <QuoteExplorer />
           </LazyFigure>
@@ -162,12 +165,12 @@ export function Home() {
         id="evaluation"
         n="4"
         page="evaluation"
-        link="Evaluation and results"
+        link="How it will be judged"
         old={['s6']}
         title="Each test day is traded once"
-        text="The model trains on earlier days, tunes on one, then trades the next with settings frozen. The baseline has the same tuning budget."
+        text="The model trains on earlier days, tunes on one, then trades the next with settings frozen. Whatever it is compared with gets the same tuning."
       >
-        <Figure n={7} caption="The planned walk-forward protocol for one symbol. No test-day result exists yet.">
+        <Figure n={7} caption="The planned protocol for one symbol: twelve dates, eight rounds. No test day has been run.">
           <LazyFigure ratio={2.1} label="Figure 7">
             <WalkForward />
           </LazyFigure>
@@ -178,8 +181,8 @@ export function Home() {
         <span id="s7" className="anchor" />
         <span id="notebook" className="anchor" />
         <div className="wrap sec result">
-          <h2 id="results-h">Status</h2>
-          <p>Strategy development is in progress. No performance result is claimed yet.</p>
+          <h2 id="results-h">No result yet</h2>
+          <p>The data, the engine and the test procedure are built; the question is being studied. No performance result is claimed yet.</p>
         </div>
       </section>
     </Shell>

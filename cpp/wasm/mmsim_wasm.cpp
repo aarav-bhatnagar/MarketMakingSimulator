@@ -23,10 +23,10 @@ using namespace mmsim;
 
 namespace {
 
-constexpr int kParams = 8;
+constexpr int kParams = 9;
 constexpr const char* kNames[4] = {
     // params
-    "gamma,latency_us,maker_bps,order_notional,q_max_units,cancel_model,alpha,warmup_min",
+    "gamma,latency_us,maker_bps,order_notional,q_max_units,cancel_model,alpha,warmup_min,extra_half_spread_bps",
     // summary
     "started,start_ts_us,end_ts_us,pnl_net,spread_capture,inventory_pnl,maker_fees,eod_walk_cost,eod_taker_fee,"
     "adverse_1s,fills,fill_qty_lots,max_abs_q_lots,order_size_lots,q_max_lots,k_fit,k_used,k_fit_ok,var_at_start,"
@@ -104,9 +104,10 @@ int mm_run(const double* p) {
     for (int i = 0; i < kParams; ++i)
         if (!std::isfinite(p[i])) return fail("parameter is not finite");
     const double gamma = p[0], lat = p[1], maker = p[2], notional = p[3], qmax = p[4], cancel = p[5], alpha = p[6],
-                 warm = p[7];
+                 warm = p[7], extra = p[8];
     if (gamma < 0 || gamma > 10 || lat < 0 || lat > 1e6 || std::fabs(maker) > 100 || notional <= 0 || notional > 1e7 ||
-        qmax < 1 || qmax > 1000 || cancel < 0 || cancel > 2 || std::fabs(alpha) > 100 || warm < 0 || warm > 60)
+        qmax < 1 || qmax > 1000 || cancel < 0 || cancel > 2 || std::fabs(alpha) > 100 || warm < 0 || warm > 60 ||
+        extra < 0 || extra > 1000)
         return fail("parameter out of range");
     if (alpha != 0 && !g_has_sig) return fail("alpha is non-zero but no signal is loaded");
 
@@ -116,13 +117,14 @@ int mm_run(const double* p) {
     c.as.order_notional = notional;
     c.as.q_max_units = qmax;
     c.as.alpha = alpha;
+    c.bp.extra = true;  // the widening is in bp, as as.extra_half_spread_bps of mmsim; 0 is the AS width
     c.exec.latency.entry_us = c.exec.latency.cancel_us = static_cast<Ts>(lat);
     c.exec.fees.maker_bps = maker;
     c.exec.cancel_model = static_cast<CancelModel>(static_cast<int>(cancel));
 
     static std::vector<FillRow> fills;
     static std::vector<TraceRow> trace;
-    const DayResult r = run_day(c, g_hdr, g_ev, g_gaps, 0.0, false, alpha != 0 ? &g_sig : nullptr, fills, &trace);
+    const DayResult r = run_day(c, g_hdr, g_ev, g_gaps, extra, false, alpha != 0 ? &g_sig : nullptr, fills, &trace);
     if (!r.started) return fail("the warm-up is longer than the slice");
 
     const double pnl = r.eq_final - r.eq_start;

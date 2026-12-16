@@ -18,6 +18,7 @@ export function Table({
   rows,
   mono = false,
   dense = false,
+  stack = false,
 }: {
   title: string
   columns: string[]
@@ -25,13 +26,15 @@ export function Table({
   /** Set every cell after the first in monospace, right-aligned (numbers). */
   mono?: boolean
   dense?: boolean
+  /** On phones, show each row as a block with the column names inside, instead of scrolling. */
+  stack?: boolean
 }) {
   const id = 't-' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-')
   return (
     <div className="table-block">
       <h3 id={id}>{title}</h3>
       <div className="table-scroll" tabIndex={0} role="region" aria-labelledby={id}>
-        <table className={`kt${mono ? ' kt-num' : ''}${dense ? ' kt-dense' : ''}`} aria-labelledby={id}>
+        <table className={`kt${mono ? ' kt-num' : ''}${dense ? ' kt-dense' : ''}${stack ? ' kt-stack' : ''}`} aria-labelledby={id}>
           <thead>
             <tr>
               {columns.map((c) => (
@@ -46,7 +49,9 @@ export function Table({
               <tr key={i}>
                 {r.map((c, k) =>
                   k ? (
-                    <td key={k}>{c}</td>
+                    <td key={k} data-label={stack ? columns[k] : undefined}>
+                      {stack ? <div>{c}</div> : c}
+                    </td>
                   ) : (
                     <th key={k} scope="row">
                       {c}

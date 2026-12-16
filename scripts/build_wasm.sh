@@ -8,14 +8,14 @@
 #   git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git ~/emsdk
 #   EMSDK_PYTHON=<repo>/.venv/Scripts/python.exe
 #   "$EMSDK_PYTHON" ~/emsdk/emsdk.py install 7.0.5 && "$EMSDK_PYTHON" ~/emsdk/emsdk.py activate 7.0.5
-# Set EMSDK to use another location.
+# Set EMSDK to use another location, and PYTHON if the repository has no .venv (a git worktree).
 set -euo pipefail
 VERSION=7.0.5
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 EMSDK=${EMSDK:-$HOME/emsdk}
 EMPP_PY=$EMSDK/upstream/emscripten/em++.py
 [ -f "$EMPP_PY" ] || { echo "Emscripten not found under $EMSDK (see the header of this script)" >&2; exit 1; }
-PY=$ROOT/.venv/Scripts/python.exe
+PY=${PYTHON:-$ROOT/.venv/Scripts/python.exe}
 [ -x "$PY" ] || PY=python3
 export EM_CONFIG="$EMSDK/.emscripten"
 command -v cygpath >/dev/null && EM_CONFIG=$(cygpath -m "$EM_CONFIG")

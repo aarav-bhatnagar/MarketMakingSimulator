@@ -189,19 +189,19 @@ export default function QuoteExplorer() {
   // narrative
   const parts: string[] = []
   const invT = tg.inv / tg.TICK
-  if (tg.q === 0) parts.push('Flat inventory: the reservation price sits on the mid.')
-  else if (Math.abs(invT) < 0.5) parts.push('Risk aversion is so low that ' + Math.abs(tg.q) + ' lots barely skew the quotes.')
-  else if (tg.q > 0) parts.push('Long ' + tg.q + ' lots pushes both quotes down: we sell more eagerly and buy less.')
-  else parts.push('Short ' + -tg.q + ' lots pushes both quotes up: we buy back more eagerly.')
+  if (tg.q === 0) parts.push('No inventory: the quotes are centred on the mid-price.')
+  else if (Math.abs(invT) < 0.5) parts.push('Risk aversion is so low that ' + Math.abs(tg.q) + ' lots barely move the quotes.')
+  else if (tg.q > 0) parts.push('Holding ' + tg.q + ' lots pushes both quotes down: we sell more eagerly and buy less.')
+  else parts.push('Being ' + -tg.q + ' lots short (sold, not yet bought back) pushes both quotes up: we buy more eagerly.')
   const against =
     tg.q !== 0 && Math.abs(invT) >= 0.5 && tg.a > 0 && tg.sh !== 0 && Math.sign(tg.ml) === Math.sign(tg.inv)
   if (tg.a === 0 || tg.sh === 0)
     parts.push('With ' + (tg.a === 0 ? 'α = 0' : 'a flat forecast') + ' the signal is ignored: this is exactly Avellaneda–Stoikov.')
-  else if (against) parts.push('The ' + (tg.sh > 0 ? 'up' : 'down') + ' forecast pulls against that skew.')
+  else if (against) parts.push('The ' + (tg.sh > 0 ? 'up' : 'down') + ' forecast pulls the other way.')
   else if (tg.sh > 0) parts.push('The forecast points up: the ask steps back, the bid steps forward.')
   else parts.push('The forecast points down: the bid steps back, the ask steps forward.')
-  if (tg.bidT >= 1) parts.push('The bid now crosses the best ask and would pay the 5.0 bp taker fee.')
-  else if (tg.askT <= 0) parts.push('The ask now crosses the best bid and would pay the 5.0 bp taker fee.')
+  if (tg.bidT >= 1) parts.push('The bid would now reach the best ask. The engine stops it one tick below, so that it still waits in the queue.')
+  else if (tg.askT <= 0) parts.push('The ask would now reach the best bid. The engine stops it one tick above, so that it still waits in the queue.')
   else if (tg.clamped)
     parts.push('To keep the quotes on this ladder, the figure clamps r′ to 1.5δ from the mid (a display limit, not part of the model).')
 
@@ -281,13 +281,13 @@ export default function QuoteExplorer() {
           <text x="50" y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
             {narrow ? 'our orders' : 'our orders, at the back of each queue'}
           </text>
-          <line x1={narrow ? 168 : 330} y1="543.5" x2={narrow ? 192 : 354} y2="543.5" stroke={C.muted} strokeDasharray="6 4" />
-          <text x={narrow ? 198 : 360} y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
-            r (AS)
+          <line x1={narrow ? 176 : 286} y1="543.5" x2={narrow ? 200 : 310} y2="543.5" stroke={C.muted} strokeDasharray="6 4" />
+          <text x={narrow ? 206 : 316} y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
+            {narrow ? 'r, no forecast' : 'r, without forecast'}
           </text>
-          <line x1={narrow ? 300 : 412} y1="543.5" x2={narrow ? 324 : 436} y2="543.5" stroke={C.ink} />
-          <text x={narrow ? 330 : 442} y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
-            r′ (AS + ML)
+          <line x1={narrow ? 366 : 432} y1="543.5" x2={narrow ? 390 : 456} y2="543.5" stroke={C.ink} />
+          <text x={narrow ? 396 : 462} y="547" className="svg-small" style={narrow ? { fontSize: fs(11.5) } : undefined}>
+            r′, with forecast
           </text>
         </svg>
       </div>

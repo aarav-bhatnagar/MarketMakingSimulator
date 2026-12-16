@@ -63,6 +63,8 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         home: html('.'),
+        simulator: html('simulator'),
+        evidence: html('evidence'),
         data: html('market-data'),
         engine: html('engine'),
         strategy: html('strategy'),

@@ -1,15 +1,18 @@
 // Thin typed wrapper over the WebAssembly module. No DOM, so the worker and the Node test
 // (site/scripts/test-sim.mjs) run the same code.
 import createMmsim, { type MmsimModule } from './wasm/mmsim.mjs'
-import { FILL, SUMMARY_KEYS, TRACE, type SimParams, type SimResult, type SimSummary } from './types.ts'
+import { FILL, FILL_COLS, LIQUIDATION, SUMMARY_KEYS, TRACE, TRACE_COLS, type SimParams, type SimResult, type SimSummary } from './types.ts'
 
 const PARAM_KEYS: (keyof SimParams)[] = [
   'gamma', 'latency_us', 'maker_bps', 'order_notional', 'q_max_units', 'cancel_model', 'alpha', 'warmup_min',
+  'extra_half_spread_bps',
 ]
 const BLOCK = { summary: 0, fills: 1, trace: 2, events: 3 } as const
 
 export class SimEngine {
   private readonly m: MmsimModule
+  /** Quote currency per tick and lot. */
+  private unit = 0
 
   private constructor(m: MmsimModule) {
     this.m = m
@@ -34,6 +37,9 @@ export class SimEngine {
 
   loadSlice(bytes: Uint8Array) {
     this.load(bytes, this.m._mm_load_slice)
+    // 8-byte magic, then the .evt header with the tick size at byte 32 and the lot size at 40
+    const v = new DataView(bytes.buffer, bytes.byteOffset)
+    this.unit = v.getFloat64(40, true) * v.getFloat64(48, true)
   }
 
   loadSignal(bytes: Uint8Array) {
@@ -61,6 +67,21 @@ export class SimEngine {
     if (rc !== 0) throw new Error(this.m.UTF8ToString(this.m._mm_error()))
     const s = this.doubles(BLOCK.summary)
     const summary = Object.fromEntries(SUMMARY_KEYS.map((k, i) => [k, s[i]])) as SimSummary
-    return { params, summary, fills: this.doubles(BLOCK.fills), trace: this.doubles(BLOCK.trace), wall_ms }
+    const fills = this.doubles(BLOCK.fills)
+    const trace = this.doubles(BLOCK.trace)
+    let lot_ticks = 0
+    for (let i = 0; i < fills.length; i += FILL_COLS)
+      if (fills[i + FILL.source] !== LIQUIDATION) lot_ticks += fills[i + FILL.qty_lots] * fills[i + FILL.px_ticks]
+    let held = 0
+    for (let i = 0; i < trace.length; i += TRACE_COLS) held += Math.abs(trace[i + TRACE.position_lots])
+    return {
+      params,
+      summary,
+      traded: lot_ticks * this.unit,
+      avg_position: held / (trace.length / TRACE_COLS) / summary.order_size_lots,
+      fills,
+      trace,
+      wall_ms,
+    }
   }
 }

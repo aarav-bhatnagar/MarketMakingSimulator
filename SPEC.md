@@ -467,7 +467,9 @@ The schema is defined in `site/src/data/types.ts` and kept in sync with the expo
 
 **C — core (M11), the interactive demo.** An Emscripten build of the engine core (matching engine, execution sim and AS strategy) to `mmsim.wasm`, loaded by the site.
 - It runs a bundled 16-minute synthetic market, plus a signal computed from its book by a stated imbalance formula (not a LightGBM output), entirely in the browser.
-- Visitors change γ, order latency, maker fee and α with sliders. The sim re-runs in about a second and the heatmap, quotes, fills, inventory and PnL update.
+- The landing page has a compact version with five settings. The Simulator page adds a guided sequence and a lab with all eight: extra half-spread, maker fee, γ, latency, order size, inventory limit, cancel position in the queue, and α. The sim re-runs in about a second and the quotes, fills, inventory and PnL update.
+- Every statement about what a setting does is checked by `npm --prefix site run test:sim`, which reruns the engine over the range of that setting.
+- Settings are kept in the page address, and the page prints the `mmsim` command that gives the same fills.
 - A live events/s counter shows the engine's speed on the visitor's own machine.
 - It is labelled as a synthetic market whose results are not evidence of performance. The scientific result stays the precomputed walk-forward study (A).
 
