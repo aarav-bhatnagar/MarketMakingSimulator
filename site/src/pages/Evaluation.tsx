@@ -6,7 +6,8 @@ import { FinalResults } from '../components/FinalResults'
 import { ForPractitioners, Stats, Table } from '../components/Prose'
 import { DetailPage } from '../components/Shell'
 import { useResults } from '../lib/results'
-import { pageHref } from '../lib/site'
+import { VOLATILITY as V } from '../data/known'
+import { pageHref, REPO } from '../lib/site'
 
 const BootstrapAnimation = lazy(() => import('../figures/BootstrapAnimation'))
 
@@ -31,7 +32,6 @@ export function Evaluation() {
         items={[
           { v: '8', k: 'test days per symbol: few, so intervals will be wide' },
           { v: '1', k: 'comparison will carry the claim, named in advance' },
-          { v: '0', k: 'test days run so far' },
         ]}
       />
       {study && (
@@ -62,6 +62,33 @@ export function Evaluation() {
           <FinalResults results={data} stage="test" />
         </section>
       )}
+      <section id="volatility" aria-labelledby="vol-h">
+        <div className="dsec">
+          <h2 id="vol-h">Volatility: a confirmed improvement</h2>
+          <p>
+            A market maker also needs to know how far the price may move, whichever way it goes, because that sets how wide to quote. LightGBM was compared
+            with HAR, the standard volatility model, on every hour from January 2024 to November 2026. The pass rule was published before that data was
+            downloaded, and the test was run once.
+          </p>
+        </div>
+        <Table
+          title="LightGBM's error below the standard model"
+          columns={["LightGBM's error is lower by", 'BTC', 'ETH']}
+          mono
+          stack
+          rows={[
+            ['Below the standard model, whole period', V.btc.gain, V.eth.gain],
+            ['95% interval', V.btc.interval, V.eth.interval],
+            ...['2024', '2025', '2026, to November'].map((y, i) => [y, V.btc.years[i], V.eth.years[i]]),
+            ['Below a linear model with the same inputs', V.btc.same, V.eth.same],
+          ]}
+        />
+        <p className="refs">
+          {V.hours} hours per coin, run {V.run}. This is a better forecast, not a trading profit, and it has not been used in the strategy. A second
+          study tested on the same period, a trading strategy over days, did not pass.{' '}
+          <a href={`${REPO}/blob/main/results/summary/final_volatility.md`}>Method and limits</a>
+        </p>
+      </section>
       <section aria-labelledby="bs-h">
         <div className="dsec">
           <h2 id="bs-h">Neighbouring minutes are not independent</h2>
@@ -79,14 +106,14 @@ export function Evaluation() {
       <section aria-labelledby="pre-h">
         <div className="dsec">
           <h2 id="pre-h">What is fixed in advance</h2>
-          <p>With eight days, trying many variants and reporting the best would be enough to find something. These rules prevent that. No performance result is claimed yet.</p>
+          <p>With eight days, trying many variants and reporting the best would be enough to find something. These rules prevent that. No improvement in profit is claimed.</p>
         </div>
         <Table
           title="Protocol"
           columns={['Item', 'Commitment']}
           rows={[
             ['Development days', 'The first four days of each symbol. They are never tested.'],
-            ['Pre-registration', 'Days, settings to try, the measure of success and the one comparison are frozen before the first test run. This has not happened yet.'],
+            ['Pre-registration', 'Days, settings to try, the measure of success and the one comparison are frozen before the first test run. This was done on 16 December 2026, and the test days are being evaluated now.'],
             ['Test ledger', 'The program refuses a test day without the frozen file, and logs every run, repeats included.'],
             ['Fair comparison', 'The version without the forecast is tuned on the same days with the same number of tries.'],
           ]}

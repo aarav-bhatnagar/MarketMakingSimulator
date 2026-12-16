@@ -15,7 +15,8 @@ The Avellaneda-Stoikov (AS) model manages the first risk but assumes that the ne
 | Simulator | Complete, and checked against 2.66 billion real market events |
 | Forecast | Predicts the next second well: rank correlation 0.45 for BTC and 0.38 for ETH on a development day |
 | Trading with machine learning | No consistent improvement in any of the five uses tested ([section 7](#7-findings-so-far)) |
-| Final evaluation | Not run. The eight test dates have not been used |
+| Volatility forecast | Confirmed on 2024 to 2026: error 10.7% (BTC) and 8.5% (ETH) below the standard model ([section 7](#volatility-can-be-forecast-better)) |
+| Final evaluation | Running since 16 December 2026, with settings [frozen beforehand](../configs/prereg.json) |
 
 ## 2. Architecture
 
@@ -95,7 +96,7 @@ Eight dates is a small sample. On development data, they would reliably detect o
 
 ## 7. Findings so far
 
-*All figures are from development days. They are not out-of-sample results.*
+*The trading results below are from development days and are not out-of-sample. The last two studies use other data and were each tested once on a period kept aside.*
 
 ### The forecast works
 
@@ -152,7 +153,27 @@ Waiting in the queue cuts the cost by about 2.1 bp, but the forecast adds nothin
 
 A last idea, quoting far from the price and holding for minutes after a sharp move, [failed a cheaper offline check](../results/summary/dev_jump_reversal.md) and was not simulated. The search stopped there: trying more ideas on the same four days would eventually find one that works by chance.
 
-On this evidence, a one-second forecast is accurate but too small to change the result of a trader paying standard fees. The test days remain unused, so a better idea can still be judged fairly.
+### Volatility can be forecast better
+
+How much prices will move is easier to predict than which way. It also matters to a market maker, since the Avellaneda-Stoikov spread depends on it. LightGBM was compared with HAR, the standard volatility model, on the next hour of BTC and ETH.
+
+| 2024-01 to 2026-11 | BTC | ETH |
+|---|---:|---:|
+| Error of LightGBM against HAR | **−10.7%** | **−8.5%** |
+| 95% interval | −12.5% to −9.0% | −10.4% to −6.7% |
+| Against a linear model with the same inputs | −6.5% | −5.5% |
+
+*Error is QLIKE, the usual measure for volatility. Run `20261216T132625Z_volatility-final`, run once under a rule committed before the data was downloaded; [full study](../results/summary/final_volatility.md).*
+
+LightGBM was better for both coins in all three years. This is a better forecast, not a trading profit: it has not been used in the strategy.
+
+### Holding for days did not survive its final test
+
+Fees matter less to a strategy that holds for a week. LightGBM ranked 40 coins each day, buying the top and selling the bottom. On 2022 and 2023 the net Sharpe ratio was 2.12. On 2024 to 2026 it was 0.42, with a 95% interval from −0.73 to 1.68, below simple momentum at 0.83. [The study](../results/summary/final_ranking.md) is reported in full, and no claim is made from it.
+
+### Conclusion
+
+On this evidence, a one-second forecast is accurate but too small to change the result of a trader paying standard fees. The eight test dates are being run once to check this.
 
 ## 8. Verification
 

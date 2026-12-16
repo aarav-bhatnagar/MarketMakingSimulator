@@ -471,6 +471,25 @@ sup {
 }
 
 /* result strip */
+.result-vol {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s-5) var(--s-7);
+  align-items: center;
+}
+.result-vol h2 {
+  margin-bottom: var(--s-4);
+}
+.result-note {
+  grid-column: 1 / -1;
+  font-size: 15px;
+  color: var(--ink-2);
+}
+@media (max-width: 800px) {
+  .result-vol {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .result {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) minmax(0, 24rem);

@@ -3,7 +3,7 @@ import { Figure, LazyFigure } from '../components/Figure'
 import { Term } from '../components/Glossary'
 import { Stats } from '../components/Prose'
 import { Shell } from '../components/Shell'
-import { KNOWN } from '../data/known'
+import { KNOWN, VOLATILITY } from '../data/known'
 import Surface3D from '../figures/Surface3D'
 import { useDataset } from '../lib/dataset'
 import { pageHref, REPO, type PageKey } from '../lib/site'
@@ -170,7 +170,7 @@ export function Home() {
         title="Each test day is traded once"
         text="The model trains on earlier days, tunes on one, then trades the next with settings frozen. Whatever it is compared with gets the same tuning."
       >
-        <Figure n={7} caption="The planned protocol for one symbol: twelve dates, eight rounds. No test day has been run.">
+        <Figure n={7} caption="The planned protocol for one symbol: twelve dates, eight rounds. The test days are being evaluated now.">
           <LazyFigure ratio={2.1} label="Figure 7">
             <WalkForward />
           </LazyFigure>
@@ -180,11 +180,26 @@ export function Home() {
       <section id="results" className="band" aria-labelledby="results-h">
         <span id="s7" className="anchor" />
         <span id="notebook" className="anchor" />
-        <div className="wrap sec result">
-          <h2 id="results-h">No improvement claimed</h2>
-          <p>
-            The data, the engine and the test procedure are built, and the test days are unused. The{' '}
-            <a href={`${REPO}/blob/main/docs/PROJECT.md#7-findings-so-far`}>design report</a> describes every strategy tried so far.
+        <div className="wrap sec result-vol">
+          <div>
+            <h2 id="results-h">LightGBM forecasts volatility better than the standard model</h2>
+            <p>
+              How far the price will move in the next hour is easier to predict than which way, and it sets how wide a market maker should quote.
+              Tested once on 2024 to 2026, data kept aside until the rules were fixed.
+            </p>
+            <a className="more" href={pageHref('evaluation', '#volatility')}>
+              The test and its limits
+            </a>
+          </div>
+          <Stats
+            items={[
+              { v: VOLATILITY.btc.gain, k: `lower error for BTC (95% interval ${VOLATILITY.btc.interval})` },
+              { v: VOLATILITY.eth.gain, k: `lower error for ETH (95% interval ${VOLATILITY.eth.interval})` },
+            ]}
+          />
+          <p className="result-note">
+            This is a better forecast, not a trading profit. No improvement in profit is claimed; the{' '}
+            <a href={`${REPO}/blob/main/docs/PROJECT.md#7-findings-so-far`}>design report</a> describes every strategy tried, including those that failed.
           </p>
         </div>
       </section>
