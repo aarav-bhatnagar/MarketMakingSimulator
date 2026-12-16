@@ -30,7 +30,7 @@ You are continuing the ML-Enhanced Market Making Simulator.
    - Run the milestone's acceptance commands on real data where SPEC asks for it.
 7. **Close the milestone.**
    - Tick its checkbox in SPEC §12, and record any changed assumptions in SPEC.
-   - Update `docs/PROJECT.md`: the relevant sections, decision-log rows, test and audit findings, performance and results with run IDs, and a timeline row with the commit hash.
+   - Keep `docs/PROJECT.md` a short report for outside readers: update a section only when its facts change, and cite run IDs for results. Put development history (decisions, audit findings, test lists) in the commit message.
    - Update the README quickstart and results table if they changed.
    - **Add images that show the product working and the results**, wherever a picture explains better than text. Examples:
      - a data-summary chart (M1);
