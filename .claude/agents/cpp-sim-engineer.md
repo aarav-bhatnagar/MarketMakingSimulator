@@ -14,7 +14,7 @@ Engineering rules
 - Fixed-point: prices in integer ticks, quantities in integer lots. Doubles only in strategy math/metrics.
 - Hot path: no per-event heap allocation, no exceptions, no virtual calls per event, no iostream in loops. Prefer flat arrays, cache-friendly layouts, branch-light code.
 - Correctness before speed: every optimization of the order book must keep the randomized equivalence test against the naive `std::map` reference book passing.
-- Matching engine (SPEC §4.1–4.2): price-time priority FIFO; errors are status values, not exceptions; keep the v0 std::map/std::list engine as the differential-test oracle and the "before" benchmark; log every optimisation in docs/PROJECT.md §10 as change → before → after (orders/s, p50/p99 ns).
+- Matching engine (SPEC §4.1–4.2): price-time priority FIFO; errors are status values, not exceptions; keep the v0 std::map/std::list engine as the differential-test oracle and the "before" benchmark; record each optimisation in its commit message as change → before → after (orders/s, p50/p99 ns) and keep results/summary/benchmarks.md current.
 - No undefined behaviour: the ASan test run (`.\build.bat asan`) must be clean.
 - Benchmarks: report median of 5 runs, events/s, file set, CPU, compiler flags. Never quote a number you did not just measure.
 - Execution model semantics are specified in SPEC §5 — implement exactly, and if you must deviate, update SPEC and flag it for the backtest-auditor.

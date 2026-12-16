@@ -92,6 +92,8 @@ Our orders join the same queues as the recorded market, so they fill only after 
 
 The rules are enforced by the software. `mmsim` refuses to run a test day unless a frozen registration matches the run field by field, and it logs every attempt.
 
+One rule was relaxed after the settings were frozen. The first start stopped on a development day because the frozen file left out one field, the upper limit of a search over quote widths. The program now reads that omission as the documented default. The frozen file did not change, and no test day had been traded.
+
 Eight dates is a small sample. On development data, they would reliably detect only a difference of about 39 USDT per symbol-day, or 14 in annualised Sharpe ([power note](../results/summary/power_note.md)).
 
 ## 7. Findings so far
@@ -186,7 +188,7 @@ On this evidence, a one-second forecast is accurate but too small to change the 
 | Lookahead | Deleting, scrambling or inserting future events leaves earlier features unchanged |
 | Forecast accuracy | Labels and top-level imbalance recomputed from raw events agree at 20,000 random times |
 | Browser build against the native build | Identical results in every compared configuration |
-| Automated tests | 166 C++ tests, also run under AddressSanitizer, and 259 Python tests |
+| Automated tests | 167 C++ tests, also run under AddressSanitizer, and 259 Python tests |
 
 A separate AI review agent also checked the design, execution model and statistics for lookahead, optimistic fills and leakage. The findings that mattered most were all fixed:
 

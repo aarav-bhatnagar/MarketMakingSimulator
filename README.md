@@ -26,7 +26,7 @@ The simulator is complete. On development days the price forecast predicts the n
 | Matching engine on real BTC order flow | **19.6M operations/s**, 6.8 times the plain reference engine |
 | Full backtest of one BTC day | **12.2 s** for 83 million events, 4 times faster than the first version |
 | Next-hour volatility forecast, 2024 to 2026 | LightGBM error **10.7% lower for BTC** and **8.5% lower for ETH** than the standard model ([study](results/summary/final_volatility.md)) |
-| Automated tests | 166 C++ tests, also run under AddressSanitizer, and 259 Python tests |
+| Automated tests | 167 C++ tests, also run under AddressSanitizer, and 259 Python tests |
 
 Speeds are medians on an idle laptop (AMD Ryzen AI 9 HX 370); see the [benchmarks](results/summary/benchmarks.md).
 
