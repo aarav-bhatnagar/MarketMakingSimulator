@@ -22,7 +22,7 @@ export function Evaluation() {
       headline="Fix the test before seeing the answer"
       summary={
         <>
-          The test will run the same market maker with and without the forecast, on days neither has seen, and compare profit after all costs with the
+          The test ran the same market maker with and without the forecast, on days neither had seen, and compared profit after all costs with the
           risk taken. This is{' '}
           <Term k="walkforward">walk-forward</Term> testing, drawn in <a href={pageHref('home', '#fig-7')}>Figure 7 of the overview</a>.
         </>
@@ -30,8 +30,9 @@ export function Evaluation() {
     >
       <Stats
         items={[
-          { v: '8', k: 'test days per symbol: few, so intervals will be wide' },
-          { v: '1', k: 'comparison will carry the claim, named in advance' },
+          { v: '8', k: 'test days per symbol: few, so intervals are wide' },
+          { v: '1', k: 'comparison carried the claim, named in advance' },
+          { v: '0', k: 'test simulations repeated' },
         ]}
       />
       {study && (
@@ -62,6 +63,16 @@ export function Evaluation() {
           <FinalResults results={data} stage="test" />
         </section>
       )}
+      <section id="outcome" aria-labelledby="out-h">
+        <div className="dsec">
+          <h2 id="out-h">The forecast was right, and it did not pay</h2>
+          <p>
+            On all eight unseen dates the model still predicted the next second well. It did not make the market maker more profitable: the predicted move
+            is smaller than the fee, and quotes are filled just as the price jumps through them. Both versions lost money, and the one with the forecast
+            lost more. <a href={`${REPO}/blob/main/docs/PROJECT.md#the-final-test`}>The full result</a>
+          </p>
+        </div>
+      </section>
       <section id="volatility" aria-labelledby="vol-h">
         <div className="dsec">
           <h2 id="vol-h">Volatility: a confirmed improvement</h2>
@@ -113,7 +124,7 @@ export function Evaluation() {
           columns={['Item', 'Commitment']}
           rows={[
             ['Development days', 'The first four days of each symbol. They are never tested.'],
-            ['Pre-registration', 'Days, settings to try, the measure of success and the one comparison are frozen before the first test run. This was done on 16 December 2026, and the test days are being evaluated now.'],
+            ['Pre-registration', 'Days, settings to try, the measure of success and the one comparison are frozen before the first test run. This was done on 16 December 2026, and each test day was then run once.'],
             ['Test ledger', 'The program refuses a test day without the frozen file, and logs every run, repeats included.'],
             ['Fair comparison', 'The version without the forecast is tuned on the same days with the same number of tries.'],
           ]}

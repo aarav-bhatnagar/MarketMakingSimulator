@@ -20,7 +20,7 @@ export function Evidence() {
         items={[
           { v: E.events, k: 'real events replayed and checked' },
           { v: '0', k: `differences from an independent order book in ${E.batchEnds} comparisons` },
-          { v: '0', k: 'test days run so far' },
+          { v: '64', k: 'simulations of unseen test days, none repeated' },
         ]}
       />
       <section aria-labelledby="ind-h">

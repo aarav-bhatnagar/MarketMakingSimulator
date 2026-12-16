@@ -65,7 +65,7 @@ Even a good strategy idea is often evaluated with a simulator that makes it look
 
 Both outcomes are informative, and we report whichever the data supports. A clean negative result, such as "the signal is real but too small to survive 5 ms latency and 2 bp fees", is a legitimate finding.
 
-**Outcome so far.** Development days point to the null. The forecast is accurate (rank correlation 0.45 for BTC and 0.38 for ETH), but no use of it has improved results consistently after fees. The test days are being run. See [the findings](PROJECT.md#7-findings-so-far).
+**Outcome.** H1 is not supported. On eight unseen dates the forecast stayed accurate (average rank correlation 0.42 for BTC and 0.39 for ETH), but the net Sharpe ratio was 10.1 lower with it, 95% interval 3.2 to 17.0 lower, and both versions lost money. A separate study confirmed that LightGBM forecasts the next hour's volatility better than the standard HAR model. See [the findings](PROJECT.md#7-findings).
 
 ## 4. Where machine learning is applied, and where it is not
 

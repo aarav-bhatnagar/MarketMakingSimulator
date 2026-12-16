@@ -14,9 +14,10 @@ The **[project site](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)**
 
 [![The project site](docs/images/site_overview.png)](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)
 
-## Status
+## Results
 
-The simulator is complete. On development days the price forecast predicts the next second well, but no use of it has made trading more profitable after fees. A LightGBM forecast of volatility beat the standard model on almost three years of unseen data. The final test of the market-making strategy is running, and no improvement in profit is claimed. See the [findings so far](docs/PROJECT.md#7-findings-so-far).
+- **The price forecast is accurate but does not pay.** It predicts the next second well on every unseen day, yet the market maker lost more with it than without it, and both lost money after fees. There is no evidence of improvement. The test ran once on eight unseen dates (64 logged simulations, none repeated), with settings frozen beforehand ([final test](docs/PROJECT.md#the-final-test)).
+- **The volatility forecast is a confirmed improvement.** LightGBM's error is **10.7% lower for BTC** and **8.5% lower for ETH** than the standard model's on almost three years of unseen data. This is a better forecast, not a trading profit ([study](results/summary/final_volatility.md)).
 
 | Measure | Result |
 |---|---|
@@ -25,7 +26,6 @@ The simulator is complete. On development days the price forecast predicts the n
 | Order-book replay speed | **135.2M events/s** over all 24 days |
 | Matching engine on real BTC order flow | **19.6M operations/s**, 6.8 times the plain reference engine |
 | Full backtest of one BTC day | **12.2 s** for 83 million events, 4 times faster than the first version |
-| Next-hour volatility forecast, 2024 to 2026 | LightGBM error **10.7% lower for BTC** and **8.5% lower for ETH** than the standard model ([study](results/summary/final_volatility.md)) |
 | Automated tests | 167 C++ tests, also run under AddressSanitizer, and 259 Python tests |
 
 Speeds are medians on an idle laptop (AMD Ryzen AI 9 HX 370); see the [benchmarks](results/summary/benchmarks.md).

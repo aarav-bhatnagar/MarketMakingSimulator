@@ -1,8 +1,8 @@
 # Design and Evaluation Report
 
-How the simulator works, how it was checked, and what it has shown so far. The research background is in [RESEARCH.md](RESEARCH.md), and the exact formats and rules are in [SPEC.md](../SPEC.md).
+How the simulator works, how it was checked, and what it has shown. The research background is in [RESEARCH.md](RESEARCH.md), and the exact formats and rules are in [SPEC.md](../SPEC.md).
 
-**Contents:** [Summary](#1-summary) · [Architecture](#2-architecture) · [Data](#3-data) · [Simulator](#4-simulator) · [Strategy and signal](#5-strategy-and-signal) · [Evaluation protocol](#6-evaluation-protocol) · [Findings](#7-findings-so-far) · [Verification](#8-verification) · [Performance](#9-performance) · [Limitations](#10-limitations) · [Design decisions](#11-design-decisions) · [Reproducing the work](#12-reproducing-the-work)
+**Contents:** [Summary](#1-summary) · [Architecture](#2-architecture) · [Data](#3-data) · [Simulator](#4-simulator) · [Strategy and signal](#5-strategy-and-signal) · [Evaluation protocol](#6-evaluation-protocol) · [Findings](#7-findings) · [Verification](#8-verification) · [Performance](#9-performance) · [Limitations](#10-limitations) · [Design decisions](#11-design-decisions) · [Reproducing the work](#12-reproducing-the-work)
 
 ## 1. Summary
 
@@ -13,10 +13,9 @@ The Avellaneda-Stoikov (AS) model manages the first risk but assumes that the ne
 | | Status |
 |---|---|
 | Simulator | Complete, and checked against 2.66 billion real market events |
-| Forecast | Predicts the next second well: rank correlation 0.45 for BTC and 0.38 for ETH on a development day |
-| Trading with machine learning | No consistent improvement in any of the five uses tested ([section 7](#7-findings-so-far)) |
-| Volatility forecast | Confirmed on 2024 to 2026: error 10.7% (BTC) and 8.5% (ETH) below the standard model ([section 7](#volatility-can-be-forecast-better)) |
-| Final evaluation | Running since 16 December 2026, with settings [frozen beforehand](../configs/prereg.json) |
+| Price forecast | Predicts the next second well: average rank correlation 0.42 for BTC and 0.39 for ETH on eight unseen dates |
+| Market making with the forecast | **No improvement.** On the unseen dates it lost more than the baseline, and both lost money ([section 7](#the-final-test)) |
+| Volatility forecast | **Confirmed.** Error 10.7% (BTC) and 8.5% (ETH) below the standard model on 2024 to 2026 ([section 7](#volatility-can-be-forecast-better)) |
 
 ## 2. Architecture
 
@@ -96,9 +95,27 @@ One rule was relaxed after the settings were frozen. The first start stopped on 
 
 Eight dates is a small sample. On development data, they would reliably detect only a difference of about 39 USDT per symbol-day, or 14 in annualised Sharpe ([power note](../results/summary/power_note.md)).
 
-## 7. Findings so far
+## 7. Findings
 
-*The trading results below are from development days and are not out-of-sample. The last two studies use other data and were each tested once on a period kept aside.*
+### The final test
+
+The market maker was run with and without the forecast on eight dates that had never been used, for BTC and ETH. Settings were [frozen beforehand](../configs/prereg.json) and every day was run once.
+
+| Per coin and day | Without forecast | With LightGBM |
+|---|---:|---:|
+| Net result | −22.9 USDT | −34.5 USDT |
+| Profitable days | 0 of 16 | 0 of 16 |
+| Net result per unit traded | −2.84 bp | −3.09 bp |
+| Fills | 140 | 200 |
+| Annualised Sharpe ratio | −22.6 | −32.7 |
+
+![Cumulative net result over the test dates](../results/summary/walkforward_cumulative.png)
+
+*Run `20261216T135029Z_walkforward`, 64 simulations of test days, none repeated; [full report](../results/summary/walkforward_report.md).*
+
+The Sharpe ratio is 10.1 lower with the forecast, with a 95% interval from 3.2 to 17.0 lower. The test across dates does not confirm that it is worse (p = 0.055), so the conclusion is that there is **no evidence of improvement**, not that harm is proven.
+
+The forecast itself held up: its rank correlation was between 0.34 and 0.48 on every test day. It made the market maker trade about 40% more, and the average trade lost money. The sections below explain why, using the development days.
 
 ### The forecast works
 
@@ -109,7 +126,7 @@ Eight dates is a small sample. On development data, they would reliably detect o
 | LightGBM, imbalance features only | 0.441 | 0.382 |
 | LightGBM, shuffled labels (control) | 0.017 | −0.021 |
 
-*Rank correlation with the realised move. Source: [signal study](../results/summary/dev_signal_study.md).*
+*Rank correlation with the realised move on a development day. Source: [signal study](../results/summary/dev_signal_study.md).*
 
 Most of the information is in order-book imbalance. LightGBM adds little to it.
 
@@ -175,7 +192,7 @@ Fees matter less to a strategy that holds for a week. LightGBM ranked 40 coins e
 
 ### Conclusion
 
-On this evidence, a one-second forecast is accurate but too small to change the result of a trader paying standard fees. The eight test dates are being run once to check this.
+A one-second price forecast can be accurate and still not pay. The move it predicts is smaller than the fee, and fills arrive just when the price jumps through the quote. The final test agrees with every development study on this. LightGBM did add value where the target is easier to predict: the size of future moves, not their direction.
 
 ## 8. Verification
 
@@ -221,7 +238,7 @@ Every optimisation had to reproduce the previous results exactly.
 
 ## 10. Limitations
 
-- **Few days.** There is one day per month, from one venue, for two symbols. Confidence intervals will be wide.
+- **Few days.** There is one day per month, from one venue, for two symbols. Confidence intervals are wide.
 - **Queues are inferred.** The data gives the size of each level, not individual orders, so queue position is an estimate.
 - **Almost no market impact.** Other traders do not react to our orders. This is reasonable only for small orders.
 - **Feed gaps are treated kindly.** Orders are cancelled at the start of a gap, which a live system could not do.

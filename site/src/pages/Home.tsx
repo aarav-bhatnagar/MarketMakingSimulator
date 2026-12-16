@@ -165,12 +165,12 @@ export function Home() {
         id="evaluation"
         n="4"
         page="evaluation"
-        link="How it will be judged"
+        link="How it was judged, and the outcome"
         old={['s6']}
         title="Each test day is traded once"
         text="The model trains on earlier days, tunes on one, then trades the next with settings frozen. Whatever it is compared with gets the same tuning."
       >
-        <Figure n={7} caption="The planned protocol for one symbol: twelve dates, eight rounds. The test days are being evaluated now.">
+        <Figure n={7} caption="The protocol for one symbol: twelve dates, eight rounds. Each test day was run once.">
           <LazyFigure ratio={2.1} label="Figure 7">
             <WalkForward />
           </LazyFigure>
@@ -198,8 +198,9 @@ export function Home() {
             ]}
           />
           <p className="result-note">
-            This is a better forecast, not a trading profit. No improvement in profit is claimed; the{' '}
-            <a href={`${REPO}/blob/main/docs/PROJECT.md#7-findings-so-far`}>design report</a> describes every strategy tried, including those that failed.
+            This is a better forecast, not a trading profit. The forecast of the next second’s price was also accurate, but it did not make the market
+            maker more profitable on unseen days: the moves it predicts are smaller than the fee. The{' '}
+            <a href={`${REPO}/blob/main/docs/PROJECT.md#7-findings`}>design report</a> gives every result, including the strategies that failed.
           </p>
         </div>
       </section>

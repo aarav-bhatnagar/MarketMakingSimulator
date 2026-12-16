@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -399,7 +400,7 @@ def charts(r: dict, out: Path) -> dict[str, str]:
 
     def save(fig, name: str, title: str) -> str:
         fig.suptitle(title, x=0.01, ha="left", fontsize=11)
-        fig.text(0.01, 0.01, f"Run {r['run_id']}" + (f". {r['note']}" if r["note"] else ""), fontsize=7, color=MUTED)
+        fig.text(0.01, 0.01, f"Run {r['run_id']}" + (f". {textwrap.shorten(r['note'], 90, placeholder=" ...")}" if r["note"] else ""), fontsize=7, color=MUTED)
         fig.tight_layout(rect=(0, 0.03, 1, 0.97))
         fig.savefig(out / f"walkforward_{name}.png", dpi=140)
         plt.close(fig)
