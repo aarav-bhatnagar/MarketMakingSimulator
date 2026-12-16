@@ -74,7 +74,7 @@ export function Strategy() {
             More trees always fit the training data better, but not new data.
           </p>
         </div>
-        <Figure n="3.2" illustrative caption="Drag the loss chart to add trees: past the marked best point, error on held-out data rises again. Computed live on 120 synthetic points.">
+        <Figure n="3.2" caption="Drag the loss chart to add trees: past the marked best point, error on held-out data rises again. Computed live on 120 synthetic points.">
           <LazyFigure ratio={2.1} label="Figure 3.2">
             <BoostingAnimation />
           </LazyFigure>

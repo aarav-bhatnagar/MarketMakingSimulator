@@ -108,7 +108,7 @@ export function Evaluation() {
             <Term k="bootstrap">block bootstrap</Term> resamples whole runs of minutes.
           </p>
         </div>
-        <Figure n={study ? '4.3' : '4.1'} illustrative caption={<>Lengthen the blocks and compare the interval of the <Term k="sharpe">Sharpe ratio</Term> with the one that treats minutes as independent.</>}>
+        <Figure n={study ? '4.3' : '4.1'} caption={<>Lengthen the blocks and compare the interval of the <Term k="sharpe">Sharpe ratio</Term> with the one that treats minutes as independent.</>}>
           <LazyFigure ratio={2} label={study ? 'Figure 4.3' : 'Figure 4.1'}>
             <BootstrapAnimation />
           </LazyFigure>

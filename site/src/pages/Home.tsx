@@ -133,7 +133,7 @@ export function Home() {
         title="A quote has to wait its turn"
         text="Counting a trade as soon as the price touches our order overstates profit. Here it joins the back of the queue and fills only after the orders ahead have traded or been cancelled."
       >
-        <Figure n={5} illustrative caption="Send a trade or a cancel and watch the volume ahead of our order, outlined. The front of each queue is at the bottom.">
+        <Figure n={5} caption="Send a trade or a cancel to this example queue and watch the volume ahead of our order, outlined. The front of each queue is at the bottom.">
           <LazyFigure ratio={1.9} label="Figure 5">
             <QueueTowers3D />
           </LazyFigure>
@@ -154,7 +154,7 @@ export function Home() {
           </>
         }
       >
-        <Figure n={6} illustrative caption="Raise the forecast: both quotes move with it, while the distance between them keeps its formula.">
+        <Figure n={6} caption="Raise the forecast: both quotes move with it, while the distance between them keeps its formula.">
           <LazyFigure ratio={1.9} label="Figure 6">
             <QuoteExplorer />
           </LazyFigure>

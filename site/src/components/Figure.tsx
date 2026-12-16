@@ -6,14 +6,12 @@ interface FigureProps {
   n: number | string
   caption: ReactNode
   children: ReactNode
-  /** Marks a figure that does not show project data or results. */
-  illustrative?: boolean
-  /** Another label, such as the stage of the data. */
+  /** A label before the caption, such as the stage of the data. */
   tag?: string
 }
 
 /** One figure: the drawing with its controls, then a one-line numbered caption. */
-export function Figure({ n, caption, children, illustrative, tag = illustrative ? 'Illustrative' : undefined }: FigureProps) {
+export function Figure({ n, caption, children, tag }: FigureProps) {
   return (
     <figure className="figure" id={`fig-${String(n).replace('.', '-')}`}>
       <div className="figure-frame">{children}</div>
