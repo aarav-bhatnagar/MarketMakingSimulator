@@ -5,6 +5,7 @@ import { Equation, ForPractitioners, Table } from '../components/Prose'
 import { DetailPage } from '../components/Shell'
 import { pageHref } from '../lib/site'
 
+const ForecastSurface3D = lazy(() => import('../figures/ForecastSurface3D'))
 const BoostingAnimation = lazy(() => import('../figures/BoostingAnimation'))
 
 export function Strategy() {
@@ -55,9 +56,15 @@ export function Strategy() {
           <h2 id="imb-h">The signal: who is waiting in the book</h2>
           <p>
             With 8 lots waiting to buy and 2 to sell, the <Term k="obi">imbalance</Term> is (8 − 2) / (8 + 2) = 0.6. The hypothesis, written down before
-            any training: a high value makes a rise more likely, most of all when the spread is one <Term k="tick" />.
+            any training: a high value makes a rise more likely, most of all when the spread is one <Term k="tick" />. The first half was right and the second was wrong. The effect is more than twice as strong at wider spreads, but those are under 1% of all
+            moments. Even there, the average forecast stays under 1 <Term k="bp">bp</Term>, less than half the 2 bp fee.
           </p>
         </div>
+        <Figure n="3.1" caption="Average forecast and average move of the next second, for BTC and ETH over the eight test days. Switch between the two: at a spread of one tick they almost coincide. Wider spreads are rare, so their averages are rougher. Run 20261216T135029Z_walkforward.">
+          <LazyFigure ratio={2.1} label="Figure 3.1">
+            <ForecastSurface3D />
+          </LazyFigure>
+        </Figure>
       </section>
       <section aria-labelledby="gb-h">
         <div className="dsec">
@@ -67,8 +74,8 @@ export function Strategy() {
             More trees always fit the training data better, but not new data.
           </p>
         </div>
-        <Figure n="3.1" illustrative caption="Drag the loss chart to add trees: past the marked best point, error on held-out data rises again. Computed live on 120 synthetic points.">
-          <LazyFigure ratio={2.1} label="Figure 3.1">
+        <Figure n="3.2" illustrative caption="Drag the loss chart to add trees: past the marked best point, error on held-out data rises again. Computed live on 120 synthetic points.">
+          <LazyFigure ratio={2.1} label="Figure 3.2">
             <BoostingAnimation />
           </LazyFigure>
         </Figure>
