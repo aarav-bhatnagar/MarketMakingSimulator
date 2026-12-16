@@ -65,9 +65,11 @@ Even a good strategy idea is often evaluated with a simulator that makes it look
 
 Both outcomes are informative, and we report whichever the data supports. A clean negative result, such as "the signal is real but too small to survive 5 ms latency and 2 bp fees", is a legitimate finding.
 
+**Outcome so far.** Development days point to the null. The forecast is accurate (rank correlation 0.45 for BTC and 0.38 for ETH), but no use of it has improved results consistently after fees. The test days have not been used. See [the findings](PROJECT.md#7-findings-so-far).
+
 ## 4. Where machine learning is applied, and where it is not
 
-ML is used in **exactly one place**: predicting the short-horizon mid-price move. Everything else stays model-based and transparent.
+In the main design, ML is used in **exactly one place**: predicting the short-horizon mid-price move. Everything else stays model-based and transparent. Development studies also tried other uses, such as predicting which fills would lose money.
 
 ```
  order book + trades ──> features (C++) ──> LightGBM ──> ŝ = predicted mid return over h

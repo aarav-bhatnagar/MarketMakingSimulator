@@ -14,7 +14,7 @@ The Avellaneda-Stoikov (AS) model manages the first risk but assumes that the ne
 |---|---|
 | Simulator | Complete, and checked against 2.66 billion real market events |
 | Forecast | Predicts the next second well: rank correlation 0.45 for BTC and 0.38 for ETH on a development day |
-| Market making with the forecast | No improvement per unit traded in any of the three designs tried ([section 7](#7-findings-so-far)) |
+| Trading with machine learning | No consistent improvement in any of the five uses tested ([section 7](#7-findings-so-far)) |
 | Final evaluation | Not run. The eight test dates have not been used |
 
 ## 2. Architecture
@@ -133,9 +133,26 @@ Two things explain this:
 
 Reacting faster helps only slightly: deciding every 10 ms with 1 ms latency moves the loss per unit from 2.82 to 2.63 bp.
 
-### Open question: timing a trade that must be made
+### Nor does it lower the cost of a necessary trade
 
-A small forecast cannot pay a 2 bp fee, but it may still lower the cost of a trade that has to happen anyway. In a first test outside the full simulator, waiting for a good moment within 30 seconds saved 0.61 bp on BTC and 0.44 bp on ETH compared with trading at once. Imbalance alone saved as much as LightGBM. The [study](../results/summary/dev_execution_timing.md) has not yet been compared with a resting order, which is the harder test.
+A forecast too small to pay a fee might still help with a trade that has to happen anyway. This was tested in the full simulator: buy or sell 1,000 USDT within 30 seconds, at the lowest cost including fees.
+
+| Cost in bp | BTC | ETH |
+|---|---:|---:|
+| Trade at once | 5.01 | 5.04 |
+| Wait in the queue, no forecast | 2.93 | 2.94 |
+| Wait in the queue, with LightGBM | 2.92 | 2.98 |
+| Saving from LightGBM, 95% interval | 0.01 [−0.01, 0.02] | −0.04 [−0.12, 0.04] |
+
+*One development day, 2,113 trades per symbol. Run `20261216T000513Z_execution-sim`; [full study](../results/summary/dev_execution_sim.md).*
+
+Waiting in the queue cuts the cost by about 2.1 bp, but the forecast adds nothing measurable. An [earlier offline test](../results/summary/dev_execution_timing.md) had shown a saving of 0.4 to 0.6 bp. It compared the forecast only with trading at once, which is a much easier baseline.
+
+### Where this leaves the question
+
+A last idea, quoting far from the price and holding for minutes after a sharp move, [failed a cheaper offline check](../results/summary/dev_jump_reversal.md) and was not simulated. The search stopped there: trying more ideas on the same four days would eventually find one that works by chance.
+
+On this evidence, a one-second forecast is accurate but too small to change the result of a trader paying standard fees. The test days remain unused, so a better idea can still be judged fairly.
 
 ## 8. Verification
 
@@ -148,7 +165,7 @@ A small forecast cannot pay a 2 bp fee, but it may still lower the cost of a tra
 | Lookahead | Deleting, scrambling or inserting future events leaves earlier features unchanged |
 | Forecast accuracy | Labels and top-level imbalance recomputed from raw events agree at 20,000 random times |
 | Browser build against the native build | Identical results in every compared configuration |
-| Automated tests | 156 C++ tests, also run under AddressSanitizer, and 254 Python tests |
+| Automated tests | 166 C++ tests, also run under AddressSanitizer, and 259 Python tests |
 
 A separate AI review agent also checked the design, execution model and statistics for lookahead, optimistic fills and leakage. The findings that mattered most were all fixed:
 
@@ -158,21 +175,22 @@ A separate AI review agent also checked the design, execution model and statisti
 
 ## 9. Performance
 
-*Preliminary: measured while the machine was busy. Final figures will come from an idle machine.*
+The order book processes **135.2 million events per second**, measured over all 2.66 billion events.
 
 | Component | Before | After |
 |---|---:|---:|
-| Order-book replay, events/s | 8.0M (`std::map`) | 128.0M |
-| Matching engine on BTC order flow, operations/s | 3.3M | 23.4M |
-| Matching engine on ETH order flow, operations/s | 5.6M | 24.1M |
-| Full backtest of one BTC day, events/s | 1.20M | 4.72M |
-| Memory for that backtest | 2,713 MiB | 141 MiB |
+| Order-book replay, two days | 10.4M events/s | 145.5M events/s |
+| Matching engine, BTC order flow | 2.9M operations/s | 19.6M operations/s |
+| Matching engine, ETH order flow | 3.0M operations/s | 21.9M operations/s |
+| Slowest 1% of BTC order cancels | 1,753 ns or more | 441 ns or more |
+| Full backtest of one BTC day | 49.3 s | 12.2 s |
+| Memory for that backtest | 2,715 MiB | 141 MiB |
 
-Order-book replay is measured on two days; over all 24 days the median is 94.1M events/s. Machine: AMD Ryzen AI 9 HX 370, MSVC 14.52.
+*Medians on an idle AMD Ryzen AI 9 HX 370. For the book and the matching engine, "before" is a plain version built on standard containers. Method and all figures: [benchmarks](../results/summary/benchmarks.md).*
 
 The largest gains came from memory layout:
 
-- **Order lookup.** The first hash scattered consecutive order numbers across a 128 MB table. Keeping neighbours together took the BTC flow from 9.2M to 23.4M operations/s.
+- **Order lookup.** The first hash scattered consecutive order numbers across a 128 MB table. Keeping neighbours together more than doubled the speed on BTC flow.
 - **Level lookup.** A hash table slowed down as prices spread over the day. A paged array replaced it.
 - **Streaming.** Events are read in 512 KiB chunks instead of loading the whole day.
 

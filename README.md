@@ -12,19 +12,26 @@ This project replays real Binance BTC and ETH order-book data in an event-driven
 
 The **[project site](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)** is the best place to start. It explains the problem and the method with interactive figures, and runs the same C++ engine in the browser.
 
+[![The project site](docs/images/site_overview.png)](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)
+
 ## Status
 
-The simulator is complete. Strategy research is in progress: on development days the forecast predicts the next second well, but it has not yet made market making more profitable. The final test dates have not been used, so no performance result is claimed. See the [findings so far](docs/PROJECT.md#7-findings-so-far).
+The simulator is complete. On development days the forecast predicts the next second well, but no use of it tried so far has made trading more profitable after fees. The final test dates have not been used, so no performance result is claimed. See the [findings so far](docs/PROJECT.md#7-findings-so-far).
 
 | Measure | Result |
 |---|---|
 | Market data replayed | **2.66 billion events** over 24 BTC and ETH days, December 2024 to November 2025 |
 | Order-book accuracy | **No mismatch** with an independent reference book at 112.4 million checkpoints |
-| Order-book replay speed | 94.1M events/s, median over 24 days (preliminary) |
-| Matching engine on real BTC order flow | 3.3M to 23.4M operations/s after optimisation (preliminary) |
-| Automated tests | 156 C++ tests, also run under AddressSanitizer, and 254 Python tests |
+| Order-book replay speed | **135.2M events/s** over all 24 days |
+| Matching engine on real BTC order flow | **19.6M operations/s**, 6.8 times the plain reference engine |
+| Full backtest of one BTC day | **12.2 s** for 83 million events, 4 times faster than the first version |
+| Automated tests | 166 C++ tests, also run under AddressSanitizer, and 259 Python tests |
 
-Preliminary speeds were measured on a busy machine and will be measured again on an idle one.
+Speeds are medians on an idle laptop (AMD Ryzen AI 9 HX 370); see the [benchmarks](results/summary/benchmarks.md).
+
+[![The browser simulator](docs/images/site_simulator.png)](https://aarav-bhatnagar.github.io/MarketMakingSimulator/simulator/)
+
+*The [browser simulator](https://aarav-bhatnagar.github.io/MarketMakingSimulator/simulator/) runs the C++ engine on a synthetic market. Its results are illustrative.*
 
 ## Documentation
 

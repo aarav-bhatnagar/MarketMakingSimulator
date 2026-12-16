@@ -13,6 +13,6 @@ export const EVIDENCE = {
   /** docs/PROJECT.md §8: ETH 2025-11-01 rebuilt from the raw CSV files */
   rowCheck: '71.6 million',
   /** docs/PROJECT.md §8 */
-  cppTests: 156,
-  pyTests: 254,
+  cppTests: 166,
+  pyTests: 259,
 } as const

@@ -6,7 +6,7 @@ import { Shell } from '../components/Shell'
 import { KNOWN } from '../data/known'
 import Surface3D from '../figures/Surface3D'
 import { useDataset } from '../lib/dataset'
-import { pageHref, type PageKey } from '../lib/site'
+import { pageHref, REPO, type PageKey } from '../lib/site'
 import { TryIt } from './TryIt'
 
 // The overview: the order-book surface, the simulator, then one figure per topic, each
@@ -61,13 +61,13 @@ export function Home() {
         <Surface3D />
         <div className="wrap hero-text">
           <h1 id="title">
-            Learning to quote
-            <span>Order-book signals and the cost of trading</span>
+            Can machine learning make markets?
+            <span>LightGBM forecasts, tested in a C++ exchange simulator</span>
           </h1>
           <div className="hero-ask">
             <p>
-              When a trade has to be made anyway, can signals in the <Term k="book">order book</Term> lower its cost, by showing when to{' '}
-              <Term k="cross">pay the spread</Term> and when to <Term k="rest">wait</Term>?
+              A market maker offers to buy and to sell at the same time. Does a forecast from the <Term k="book">order book</Term> improve its
+              prices, once fees, delays and queues are counted?
             </p>
             <div className="byline">Aarav Bhatnagar · Working paper, December 2026</div>
           </div>
@@ -146,10 +146,10 @@ export function Home() {
         page="strategy"
         link="The decision and the signal"
         old={['s4', 's5']}
-        title="A forecast shifts where an order should rest"
+        title="A forecast moves both quotes"
         text={
           <>
-            The setting is market making. The classic rule shifts its quotes to shed <Term k="inventory">inventory</Term> but has no view on where
+            The classic rule shifts its quotes to shed <Term k="inventory">inventory</Term> but has no view on where
             the price is going; a forecast adds one.
           </>
         }
@@ -181,8 +181,11 @@ export function Home() {
         <span id="s7" className="anchor" />
         <span id="notebook" className="anchor" />
         <div className="wrap sec result">
-          <h2 id="results-h">No result yet</h2>
-          <p>The data, the engine and the test procedure are built; the question is being studied. No performance result is claimed yet.</p>
+          <h2 id="results-h">No improvement claimed</h2>
+          <p>
+            The data, the engine and the test procedure are built, and the test days are unused. The{' '}
+            <a href={`${REPO}/blob/main/docs/PROJECT.md#7-findings-so-far`}>design report</a> describes every strategy tried so far.
+          </p>
         </div>
       </section>
     </Shell>

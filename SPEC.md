@@ -547,10 +547,11 @@ Commit and push to `origin/main` at the completion of each milestone. The front-
   - order-arrival latency (an order can't fill before it arrives);
   - fee arithmetic;
   - inventory limits.
-- [ ] **M5 AS baseline.** `strategy_as`, `mmsim` with a JSON config, PnL series output. *Accept:*
+- [x] **M5 AS baseline.** `strategy_as`, `mmsim` with a JSON config, PnL series output. *Accept:*
   - runs on all days;
   - sanity checks: γ → 0 widens risk-neutrally, a larger γ reduces |q|, zero latency fills more;
   - results are written to the run dir.
+  - *Outcome (2026-12-16):* runs on all eight development symbol-days; test days stay locked. Larger γ reduces |q|. Zero latency does not reliably fill more: BTC 28,953 fills against 28,944 at 5 ms, ETH 259,269 against 261,539.
 - [x] **M6 Features.** `features`, `featdump`. *Accept:*
   - the no-lookahead perturbation test passes;
   - feature values match a slow Python reference on a 1-hour slice.
@@ -558,10 +559,13 @@ Commit and push to `origin/main` at the completion of each milestone. The front-
   - out-of-sample IC/R² is reported per fold;
   - each fold's test day is evaluated exactly once (asserted);
   - `backtest-auditor` review is passed.
+  - *State (2026-12-16):* the code is built, audited and tested on synthetic days. The test days have not been run, because no strategy passed on the development days.
 - [ ] **M8 Statistics + report.** `bootstrap.py` (tested against known cases, e.g. an i.i.d. normal Sharpe CI), `report.py`. *Accept:* the headline table with CIs and the ablations (h = 1 s / 5 s, OBI-only vs full features, linear regression vs LightGBM, spread-skew on/off, fee scenarios, latency sweep).
 - [ ] **M9 Perf + README.** Profile and optimise the L2 book, the matching engine and the event loop. Fill the README with the benchmark table (events/s, orders/s, p50/p99 per op, before/after), the design decisions and the Sharpe results (with run IDs).
+  - *State (2026-12-16):* profiling, optimisation and final benchmarks are done (`results/summary/benchmarks.md`). The Sharpe table waits for M8.
 - [ ] **M10 Site with real results.** `export_site.py`, replay clips from `mmsim --record` on the synthetic market (§10), real Results, ablations and benchmark charts, Results explorer (precomputed grid, under the publication rules of §10), screenshots and a replay GIF in the README. *Accept:* the public URL loads, the numbers match `results/summary`, and clips play smoothly at 60 fps.
-- [ ] **M11 WASM interactive demo (core; starts as soon as M5 lands).** Emscripten build target for the core, a bundled synthetic market + imbalance signal (§10), a JS↔WASM API (run(config) → series), and the "Try it" section wired to live sliders. *Accept:*
+  - *State (2026-12-16):* the site is live with guided simulator, evidence and benchmark pages. Results pages are built and stay hidden until there is a test result.
+- [x] **M11 WASM interactive demo (core; starts as soon as M5 lands).** Emscripten build target for the core, a bundled synthetic market + imbalance signal (§10), a JS↔WASM API (run(config) → series), and the "Try it" section wired to live sliders. *Accept:*
   - the results match the native `mmsim` on the same slice and config, bit-exact or within a stated tolerance;
   - a re-run takes under about 2 s on a laptop;
   - the bundle is under about 15 MB compressed;

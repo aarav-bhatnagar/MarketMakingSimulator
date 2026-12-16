@@ -89,25 +89,25 @@ export function Evidence() {
       <section aria-labelledby="spd-h">
         <div className="dsec">
           <h2 id="spd-h">
-            Fast enough to repeat everything <span className="tag">Preliminary</span>
+            Fast enough to repeat everything
           </h2>
-          <p>A full day of BTC runs in under 20 seconds, so hundreds of full-day runs are practical. Measured on a busy laptop; to be repeated on an idle one.</p>
+          <p>The order book handles 135 million events per second over all 2.66 billion. A full day of BTC trading runs in 12 seconds, so hundreds of full-day runs are practical.</p>
         </div>
         <Table
           stack
           title="Speed"
           columns={['Part', 'Before', 'Now', 'What made the difference']}
           rows={[
-            ['Full backtest, one BTC day, 83 million events', '1.20 million events/s, 2,713\u00a0MiB', '4.72 million events/s, 141\u00a0MiB', 'File read in pieces; a direct price index instead of a hash table; price levels packed into one cache line'],
-            ['Matching engine, real BTC order flow', '3.3 million operations/s', '23.4 million operations/s', 'Flat price ladder, pooled orders, and an order index that keeps neighbours together in memory'],
-            ['Order book alone', '8.0 million events/s', '128.0 million events/s', 'Arrays indexed by price, with a bitmap to find the best one'],
+            ['Full backtest, one BTC day, 83 million events', '49.3 seconds, 2,715\u00a0MiB', '12.2 seconds, 141\u00a0MiB', 'File read in pieces; a direct price index instead of a hash table; price levels packed into one cache line'],
+            ['Matching engine, real BTC order flow', '2.9 million operations/s', '19.6 million operations/s', 'Flat price ladder, pooled orders, and an order index that keeps neighbours together in memory'],
+            ['Order book alone, two days', '10.4 million events/s', '145.5 million events/s', 'Arrays indexed by price, with a bitmap to find the best one'],
           ]}
         />
         <ForPractitioners title="Conditions of these measurements">
           <ul>
-            <li>AMD Ryzen AI 9 HX 370, MSVC 14.52, /O2. Other studies were running at the same time.</li>
+            <li>AMD Ryzen AI 9 HX 370, MSVC 14.52, /O2. Nothing else was running.</li>
             <li>
-              Full backtest: one run each on BTC 2024-12-01, wall time of the day loop including the file read; commit <code>704e070</code> is the version before. The
+              Full backtest: BTC 2024-12-01, median of 6 runs (4 for the version before), wall time of the day loop including the file read; commit <code>704e070</code> is the version before. The
               outputs of both versions are byte-identical.
             </li>
             <li>
@@ -115,7 +115,7 @@ export function Evidence() {
               <code>std::list</code> engine.
             </li>
             <li>
-              Order book: file reading excluded, two symbol-days, against a <code>std::map</code> book. Over all 24 symbol-days the median is 94.1 million events/s.
+              Order book: file reading excluded, two symbol-days, against a <code>std::map</code> book. Over all 24 symbol-days it runs at 135.2 million events/s, or 99.6 million when prices are read after every batch.
             </li>
             <li>Source: {doc('9-performance', 'report §9')}.</li>
           </ul>

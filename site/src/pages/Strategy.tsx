@@ -11,32 +11,20 @@ export function Strategy() {
   return (
     <DetailPage
       page="strategy"
-      headline="Pay the spread now, or wait?"
+      headline="Where should the next quote sit?"
       summary={
         <>
-          A trade that must be made can be done in two ways. The question is whether a forecast of the next second can tell which one will be cheaper this
-          time.
+          Too close to the price, and the orders fill just before it moves against them. Too far, and they rarely fill. A formula balances the two, and
+          machine learning adds a view of the next second.
         </>
       }
     >
-      <Table
-        stack
-        title="Two ways to make the same trade"
-        columns={['', 'Pay the spread', 'Rest an order']}
-        rows={[
-          ['What happens', 'Take the best waiting offer at once.', 'Join the queue at the best price on our side and wait.'],
-          ['Price', <>Worse than the <Term key="m" k="mid">mid-price</Term> by half the <Term key="s" k="spread" />.</>, 'Better than the mid-price by half the spread.'],
-          ['Fee', 'Taker fee, 5 bp', 'Maker fee, 2 bp'],
-          ['Risk', 'None from waiting: the trade is done.', 'The price may move away first, and the trade then costs more.'],
-          ['When a forecast would favour it', 'The price is about to move away.', 'The price is likely to stay or to come to us.'],
-        ]}
-      />
       <section aria-labelledby="mm-h">
         <div className="dsec">
-          <h2 id="mm-h">The setting: a market maker’s rule</h2>
+          <h2 id="mm-h">The rule: lean away from what you hold</h2>
           <p>
-            A market maker rests orders on both sides all day, which exercises every part of the engine. Its rule is that of Avellaneda and Stoikov;
-            the last term of r′ is where a forecast enters. <a href={pageHref('home', '#fig-6')}>Figure 6 of the overview</a> lets you move each part.
+            After buying, a market maker lowers both prices, so that the next fill is more likely to be a sale. Avellaneda and Stoikov derived by how
+            much. The last term of r′ is where the forecast enters. <a href={pageHref('home', '#fig-6')}>Figure 6 of the overview</a> lets you move each part.
           </p>
         </div>
       <div className="eq-row">

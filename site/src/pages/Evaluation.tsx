@@ -21,8 +21,8 @@ export function Evaluation() {
       headline="Fix the test before seeing the answer"
       summary={
         <>
-          The cost of a trade is how much worse its price was than the <Term k="mid">mid-price</Term> when the order was given, plus fees. The test
-          will compare that cost with and without the signal, for the same trades on days the model has never seen. This is{' '}
+          The test will run the same market maker with and without the forecast, on days neither has seen, and compare profit after all costs with the
+          risk taken. This is{' '}
           <Term k="walkforward">walk-forward</Term> testing, drawn in <a href={pageHref('home', '#fig-7')}>Figure 7 of the overview</a>.
         </>
       }
@@ -86,16 +86,12 @@ export function Evaluation() {
           columns={['Item', 'Commitment']}
           rows={[
             ['Development days', 'The first four days of each symbol. They are never tested.'],
-            ['Pre-registration', 'Days, settings to try, the cost measure and the one comparison are frozen before the first test run. This has not happened yet.'],
+            ['Pre-registration', 'Days, settings to try, the measure of success and the one comparison are frozen before the first test run. This has not happened yet.'],
             ['Test ledger', 'The program refuses a test day without the frozen file, and logs every run, repeats included.'],
-            ['Fair comparison', 'The version without the signal is tuned on the same days with the same number of tries.'],
+            ['Fair comparison', 'The version without the forecast is tuned on the same days with the same number of tries.'],
           ]}
         />
-        <ForPractitioners title="The statistics specified for the market-making comparison (SPEC §7.1, §8)">
-          <p>
-            SPEC defines these rules for comparing two market makers. The execution question will have its own measure and comparison, frozen in the same way;
-            the day, dependence and multiple-testing rules carry over.
-          </p>
+        <ForPractitioners title="The statistics in detail (SPEC §7.1, §8)">
           <ul>
             <li>
               Sharpe is the mean over the standard deviation of one-minute net PnL, annualised by √525,600. The exit cost falls inside
