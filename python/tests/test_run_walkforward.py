@@ -49,7 +49,7 @@ def fake_prereg():
     pre["model"] |= {"features": list(FEATURE_SETS["full"]), "max_rounds": 5, "num_threads": 2,
                      "hparams": {"num_leaves": 4, "min_data_in_leaf": 50, "learning_rate": 0.2}}
     pre["primary_config"]["warmup_min"] = 1
-    pre["primary_config"]["fill_matched"]["max_extra_bps"] = 50
+    assert "max_extra_bps" not in pre["primary_config"]["fill_matched"]  # left out, as in the study's own file
     return pre
 
 

@@ -71,6 +71,9 @@ class Stop(RuntimeError):
 
 # --- variants ---------------------------------------------------------------------------
 
+MAX_EXTRA_BPS = 100.0
+
+
 def merge_patch(target, patch):
     """RFC 7386, as nlohmann::json::merge_patch."""
     if not isinstance(patch, dict):
@@ -98,8 +101,18 @@ class Variant:
         return self.name == "primary" or self.selection != "primary"
 
 
+def complete(cfg: dict, grids: dict) -> dict:
+    """primary_config with the one field it may leave out, the default limit of the bp width search
+    (kDefaultMaxExtraBps in day_guard.hpp)."""
+    fm = cfg.get("fill_matched", {})
+    if "extra_half_spread_bps" not in grids["as"][0] or "max_extra_bps" in fm or "max_extra_ticks" in fm:
+        return cfg
+    return merge_patch(cfg, {"fill_matched": {"max_extra_bps": MAX_EXTRA_BPS}})
+
+
 def variants(pre: wf.Prereg) -> list[Variant]:
-    base, grids, models = pre.raw["primary_config"], pre.raw["grids"], pre.models()
+    grids, models = pre.raw["grids"], pre.models()
+    base = complete(pre.raw["primary_config"], grids)
     out = [Variant("primary", "primary", base, grids, models["primary"].exp_id, False)]
     for name, ab in pre.ablations.items():
         cfg = merge_patch(base, ab.get("config", {}))

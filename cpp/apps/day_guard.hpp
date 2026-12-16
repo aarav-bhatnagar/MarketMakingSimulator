@@ -140,6 +140,8 @@ inline constexpr std::array<TunedField, 5> kTuned{{{"gamma", "gamma_bp"},
                                                    {"extra_half_spread_ticks", "extra_half_spread_bps"},
                                                    {"alpha", nullptr},
                                                    {"beta", nullptr}}};
+// Limit of the fill_matched search when the widths are in bp and the config gives none (SPEC 6).
+inline constexpr double kDefaultMaxExtraBps = 100.0;
 inline constexpr std::array<const char*, 8> kTunedFields{
     "gamma", "gamma_bp", "requote_ticks", "requote_bps", "extra_half_spread_ticks", "extra_half_spread_bps",
     "alpha", "beta"};
@@ -350,6 +352,11 @@ inline bool check_test_day(const TestDayRequest& rq, TestDayPlan& plan, std::str
             }
             source = "prereg ablation " + rq.ablation;
         }
+        // The one field a prereg may leave out: with widths in bp, it then stands for the documented default.
+        if (rq.config.at("as").contains("extra_half_spread_bps") && want.contains("fill_matched") &&
+            want["fill_matched"].is_object() && !want["fill_matched"].contains("max_extra_bps") &&
+            !want["fill_matched"].contains("max_extra_ticks"))
+            want["fill_matched"]["max_extra_bps"] = kDefaultMaxExtraBps;
 
         if (!check_grids(grids, err)) return false;
 

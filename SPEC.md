@@ -379,7 +379,7 @@ Days are sorted by date, and each symbol is handled separately (pooled training 
   - **A test day in `mmsim`** needs `--prereg FILE --selection FILE` and is refused (exit code 5, with the name of the wrong field) unless all of this holds:
     - the whole day is run (`minutes` = 0);
     - the git tree is clean (the ledger itself may be modified) and `mmsim.exe` lies in the main checkout, not in a linked worktree, which would have its own ledger;
-    - every config field except the tuned ones, the run name, the arm and `fill_matched.target_fills` equals `primary_config`, or the ablation named with `--ablation NAME`. Missing and unknown fields are refused too;
+    - every config field except the tuned ones, the run name, the arm and `fill_matched.target_fills` equals `primary_config`, or the ablation named with `--ablation NAME`. Missing and unknown fields are refused too. One exception was added after the freeze: a `primary_config` without `fill_matched.max_extra_bps`, when the widths are in bp, stands for the default of 100 given in §6;
     - the tuned fields (`as.gamma`, `as.requote_ticks`, `as.extra_half_spread_ticks`, or their bp forms, `as.alpha`, `as.beta`) equal the fold's selection file;
     - the grids are valid (below), and the selected values of every strategy in the selection file are a point of its grid;
     - with `--sig`, the file is version 2 and its horizon, model ID and model hash equal the selection's;

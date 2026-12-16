@@ -281,6 +281,18 @@ std::vector<std::string> keys_of(const json& j) {
 
 }  // namespace
 
+TEST_CASE("mmsim main: a prereg in bp that leaves out max_extra_bps means the default, and nothing else") {
+    const Repo r(true);
+    json j = r.prereg;
+    j["primary_config"]["fill_matched"].erase("max_extra_bps");
+    const std::string p = r.variant("p.json", j);
+    CHECK_REFUSED(r.run_with({"--prereg", p}), "/fill_matched/max_extra_bps: run has");  // the run has 50
+    // With the default the config is accepted; the next check stops the run, as the selection names the other prereg.
+    CHECK_REFUSED(r.run_with({"--prereg", p, "--set", "/fill_matched/max_extra_bps=100"}), "selection: prereg_sha256");
+    j["primary_config"]["fill_matched"].erase("tolerance");
+    CHECK_REFUSED(r.run_with({"--prereg", r.variant("p.json", j), "--set", "/fill_matched/max_extra_bps=100"}), "/fill_matched/tolerance");
+}
+
 TEST_CASE("mmsim main: a test day that differs from the frozen files is refused, naming the field") {
     const Repo r;
     // Missing and unusable files.

@@ -152,7 +152,6 @@ constexpr UnitPair kUnitPairs[] = {{"/as/gamma", "/as/gamma_bp"},
                                    {"/as/requote_ticks", "/as/requote_bps"},
                                    {"/as/extra_half_spread_ticks", "/as/extra_half_spread_bps"},
                                    {"/fill_matched/max_extra_ticks", "/fill_matched/max_extra_bps"}};
-constexpr double kDefaultMaxExtraBps = 100.0;
 
 // The defaults with the user's values on top. Exactly one form of each unit pair remains.
 bool effective_config(const json& user, json& cfg, std::string& err) {
@@ -178,7 +177,7 @@ bool effective_config(const json& user, json& cfg, std::string& err) {
         }
         if (!given("/fill_matched/max_extra_bps")) {
             cfg["fill_matched"].erase("max_extra_ticks");
-            cfg["fill_matched"]["max_extra_bps"] = kDefaultMaxExtraBps;
+            cfg["fill_matched"]["max_extra_bps"] = app::kDefaultMaxExtraBps;
         }
     } else if (given("/fill_matched/max_extra_bps")) {
         err = "/fill_matched/max_extra_bps needs /as/extra_half_spread_bps";
