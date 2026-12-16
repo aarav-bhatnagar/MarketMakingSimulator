@@ -1,6 +1,6 @@
-"""Binance public history (data.binance.vision), screening period only: 2020-01 to 2023-12.
+"""Binance public history (data.binance.vision), 2020-01 to 2026-11.
 
-Later months are refused here: 2024 onwards is kept for a final test. Every USDT perpetual that ever had data is
+The limit was 2023-12 until the rules of the final test (2024 onwards) were committed. Every USDT perpetual that ever had data is
 listed, delisted ones included. Files are checked against the published SHA-256.
 
     .venv/Scripts/python -I scripts/vision_download.py
@@ -16,7 +16,7 @@ import requests
 
 OUT = Path(__file__).resolve().parents[1] / "data/vision"
 LIST, GET = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision", "https://data.binance.vision/"
-LAST = "2023-12"
+LAST = "2026-11"
 S = requests.Session()
 S.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=32, max_retries=3))
 
