@@ -59,7 +59,7 @@ def get(key):
 def main():
     base = "data/futures/um/monthly/"
     syms = sorted(x.split("/")[-2] for x in ls(base + "klines/", "/"))
-    syms = [s for s in syms if re.fullmatch(r"[A-Z0-9]+USDT", s)]
+    syms = [s for s in syms if re.fullmatch(r"[^_]+USDT(_?SETTLED)*", s)]
     want = [f"{base}klines/{s}/1h/" for s in syms] + [f"{base}fundingRate/{s}/" for s in syms]
     want += [f"{base}klines/{s}/1m/" for s in ("BTCUSDT", "ETHUSDT")]
     with ThreadPoolExecutor(24) as ex:
@@ -67,6 +67,8 @@ def main():
         print(len(syms), "symbols,", len(keys), "files")
         n = list(ex.map(get, keys))
     print("bytes", sum(x for x in n if x > 0), "failed", sum(x < 0 for x in n))
+    if min(n) < 0:
+        raise SystemExit("incomplete: run again")
 
 
 if __name__ == "__main__":

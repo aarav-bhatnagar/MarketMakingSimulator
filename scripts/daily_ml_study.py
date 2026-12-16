@@ -13,13 +13,20 @@ Everything below was fixed before any result was seen (2026-12-16); there is no 
   Arms       lgbm; linear (ridge, same inputs); momentum (30-day return, no model); shuffled (lgbm on shuffled labels).
 Screening rule, 2022-01 to 2023-12: go on only if lgbm has (1) net Sharpe of at least 1.0, (2) a net gain in both years,
 (3) a higher net Sharpe than linear AND momentum, (4) a higher net Sharpe than each of 5 shuffled runs.
-2024-01 onwards is the final test, run once with --final after a commit.
+Final test, 2024-01 to 2026-11, run once with --final after a commit. The result is confirmed only if (1) the 95% interval
+of lgbm's net Sharpe is above zero, (2) so is that of its difference from linear, the "before" of any before/after claim,
+and (3) its net Sharpe is higher than momentum's. This study, not the volatility one, decides the project's last attempt.
+
+Corrected after the first screening run and before any later data was downloaded, from contract names only: contracts on
+stocks, metals and currencies are left out (configs/non_coins.json), tickers reused for another token are split, hours
+without a trade count as closed. Features, model and portfolio are unchanged.
 
     .venv/Scripts/python -I scripts/daily_ml_study.py
 """
 import argparse
 import io
 import json
+import subprocess
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
@@ -31,13 +38,20 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 V = ROOT / "data/vision"
-NOT_COINS = {"USDCUSDT", "BTCDOMUSDT", "DEFIUSDT", "FOOTBALLUSDT", "BLUEBIRDUSDT", "BUSDUSDT", "TUSDUSDT", "FDUSDUSDT"}
+NOT_COINS = {"USDCUSDT", "BTCDOMUSDT", "DEFIUSDT", "FOOTBALLUSDT", "BLUEBIRDUSDT", "BUSDUSDT", "TUSDUSDT", "FDUSDUSDT",
+             "PAXGUSDT", "XAUTUSDT"}
+OTHER = json.loads((ROOT / "configs/non_coins.json").read_text())["contracts"]  # stocks, metals, currencies
 TOP, MIN_AGE, HOLD, EMBARGO, COST = 40, 60, 7, 9, 8e-4
 PARAMS = dict(objective="regression", num_leaves=15, learning_rate=0.03, min_data_in_leaf=500, feature_fraction=0.7,
               bagging_fraction=0.7, bagging_freq=1, lambda_l2=10.0, verbose=-1, deterministic=True, force_row_wise=True,
               num_threads=8)
 ROUNDS, SEEDS = 300, (1, 2, 3, 4, 5)
 H, D = pd.Timedelta(hours=1), pd.Timedelta(days=1)
+
+
+def when(ms):
+    ms = ms.astype("int64")
+    return pd.to_datetime(np.where(ms > 10 ** 14, ms // 1000, ms), unit="ms")  # some newer files use microseconds
 
 
 def read(path, cols):
@@ -48,32 +62,47 @@ def read(path, cols):
     return d.iloc[:, cols].to_numpy(float)
 
 
+def files(kind, s, sub=""):
+    """Files of a contract, then those of its earlier lives, which Binance renames to <name>SETTLED."""
+    return [p for e in ("", "SETTLED", "_SETTLED", "SETTLEDSETTLED") for p in sorted((V / kind / (s + e) / sub).glob("*.zip"))]
+
+
 def load_symbol(s):
-    """Daily table of one contract, indexed by decision time 00:00 UTC; only bars closed by then."""
-    k = np.concatenate([read(p, [0, 1, 4, 7, 10]) for p in sorted((V / f"klines/{s}/1h").glob("*.zip"))])
-    k = pd.DataFrame(k[:, 1:], index=pd.to_datetime(k[:, 0].astype("int64"), unit="ms"), columns=["open", "close", "qv", "buy"])
+    """Daily tables of a contract. A ticker reused for another token or unit becomes a separate contract, 'NAME#2'."""
+    k = np.concatenate([read(p, [0, 1, 4, 7, 10]) for p in files("klines", s, "1h")])
+    k = pd.DataFrame(k[:, 1:], index=when(k[:, 0]), columns=["open", "close", "qv", "buy"])
+    k = k[k.qv > 0]  # halted or settled: nothing can be traded
     k = k[~k.index.duplicated()].sort_index()
+    if s in OTHER:
+        k = k[k.index < OTHER[s]]
+    if k.empty:
+        return {}
+    f = [read(p, [0, 2]) for p in files("fundingRate", s)]
+    f = np.concatenate(f) if f else np.empty((0, 2))
+    f = pd.Series(f[:, 1], index=when(f[:, 0]).round("h"))
+    f = f[~f.index.duplicated()].sort_index()
+    gap = np.r_[0.0, np.diff(k.index.values) / np.timedelta64(1, "h")]
+    jump = np.r_[0.0, np.abs(np.log(k.open.to_numpy()[1:] / k.close.to_numpy()[:-1]))]
+    life = np.cumsum((gap >= 2) & (jump > np.log(3)))
+    return {s if i == 0 else f"{s}#{i + 1}": daily(k[life == i], f) for i in range(life[-1] + 1)}
+
+
+def daily(k, f):
+    """One row per decision time 00:00 UTC; only bars closed by then."""
     r = np.log(k.close).diff()
     g = (k.index + H).ceil("D")  # a bar that closes at 00:00 belongs to the decision taken then
     d = pd.DataFrame({"close": k.close.groupby(g).last(), "qv": k.qv.groupby(g).sum(), "buy": k.buy.groupby(g).sum(),
                       "rv": np.sqrt((r ** 2).groupby(g).sum()), "down": np.sqrt((r.clip(upper=0) ** 2).groupby(g).sum()),
                       "max_h": r.groupby(g).max(), "bars": k.close.groupby(g).count()})
     d["px"] = k.open.reindex(d.index + H).to_numpy()  # trade price: open of the 01:00 bar
-    f = sorted((V / f"fundingRate/{s}").glob("*.zip"))
-    if f:
-        f = np.concatenate([read(p, [0, 2]) for p in f])
-        f = pd.Series(f[:, 1], index=pd.to_datetime(f[:, 0].astype("int64"), unit="ms").round("h"))
-        past = f.groupby(f.index.ceil("D")).sum()  # settled in (t - 24 h, t]
-        d["fund"] = past.reindex(d.index).fillna(0.0)
-    else:
-        d["fund"] = 0.0
-    return s, d
+    d["fund"] = f.groupby(f.index.ceil("D")).sum().reindex(d.index).fillna(0.0)  # settled in (t - 24 h, t]
+    return d
 
 
 def panel():
-    syms = [p.name for p in (V / "klines").iterdir() if (p / "1h").exists() and p.name not in NOT_COINS]
+    syms = {p.name.replace("_SETTLED", "").replace("SETTLED", "") for p in (V / "klines").iterdir() if (p / "1h").exists()} - NOT_COINS
     with ProcessPoolExecutor(8) as ex:
-        t = dict(ex.map(load_symbol, sorted(syms)))
+        t = {s: d for m in ex.map(load_symbol, sorted(syms)) for s, d in m.items()}
     days = pd.date_range(min(d.index[0] for d in t.values()), max(d.index[-1] for d in t.values()))
     return {c: pd.DataFrame({s: d[c] for s, d in t.items()}).reindex(days) for c in next(iter(t.values())).columns}
 
@@ -187,15 +216,24 @@ def run(start, end, shuffles):
         res[a] = pnl(w, P, start, end)
     ic = {a: float(pd.concat([s, Y], axis=1).dropna().groupby(level=0).corr("spearman").iloc[0::2, 1].mean())
           for a, s in arms.items()}
-    return res, ic, dict(sorted(zip(names, (gain / gain.sum()).round(3).tolist()), key=lambda t: -t[1])), uni
+    r = P["px"].fillna(P["close"]).ffill()
+    r = (r.shift(-1) / r - 1).fillna(0.0)
+    w = books["lgbm"].where(P["px"].notna(), 0.0)
+    coins = (w * (r - P["fund"].shift(-1).fillna(0.0))).loc[start:end].sum().sort_values()
+    return coins[coins != 0], res, ic, dict(sorted(zip(names, (gain / gain.sum()).round(3).tolist()), key=lambda t: -t[1])), uni
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--final", action="store_true", help="the one run on 2024-01 to 2026-11")
     a = ap.parse_args()
+    if a.final and list((ROOT / "results/dev_runs").glob("*_daily-ml-final")):
+        raise SystemExit("the final test has already been run")
+    git = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if a.final and git.endswith("-dirty"):
+        raise SystemExit("commit first")
     start, end = ("2024-01-01", "2026-11-29") if a.final else ("2022-01-01", "2023-12-30")
-    res, ic, gain, uni = run(start, end, 5)
+    coins, res, ic, gain, uni = run(start, end, 5)
     out = ROOT / "results/dev_runs" / f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_daily-ml{'-final' if a.final else ''}"
     out.mkdir(parents=True)
     rows = []
@@ -210,14 +248,19 @@ def main():
     t = pd.DataFrame(rows).set_index("arm")
     t.to_csv(out / "arms.csv")
     s = t.sharpe_net
-    v = {"days": len(res["lgbm"]), "coins_per_day": float(uni.loc[start:end].sum(axis=1).mean()),
+    v = {"git": git, "days": len(res["lgbm"]), "coins_per_day": float(uni.loc[start:end].sum(axis=1).mean()),
          "lgbm_minus": {b: [s.lgbm - s[b], *boot(res["lgbm"].net.to_numpy(), res[b].net.to_numpy())] for b in ("linear", "momentum")},
          "gain": gain}
     years = [c for c in t.columns if c.isdigit()]
     v["pass"] = {"sharpe>=1": bool(s.lgbm >= 1), "all_years": bool((t.loc["lgbm", years] > 0).all()),
                  "beats_rules": bool(s.lgbm > max(s.linear, s.momentum)),
                  "beats_shuffled": bool(s.lgbm > s[[i for i in t.index if i.startswith("shuffled")]].max())}
+    if a.final:
+        v["pass"] = {"interval_above_zero": rows[0]["lo"] > 0, "beats_linear": v["lgbm_minus"]["linear"][1] > 0,
+                     "beats_momentum": bool(s.lgbm > s.momentum)}
     v["PASS"] = all(v["pass"].values())
+    coins.to_csv(out / "coins.csv", encoding="utf-8")
+    v["coins_before_costs"] = {"n": len(coins), "total": coins.sum(), "best": coins.iloc[-5:].round(3).to_dict(), "worst": coins.iloc[:5].round(3).to_dict()}
     (out / "verdict.json").write_text(json.dumps(v, indent=1))
     print(out.name)
     print(t.round(3).T.to_string())
