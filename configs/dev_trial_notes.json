@@ -21,6 +21,8 @@
   "defensive-ml*": "Signal used only to widen the threatened side (beta), horizons 1 s, 5 s and 30 s, on d3 and d4",
   "execution-timing*": "Cost saved by timing a compulsory taker trade with the forecast; threshold from d3, applied to d4",
   "execution-sim*": "Cost of compulsory trades in the full simulator: crossing at once, resting without a signal, with imbalance, with the LightGBM forecast and with the forecast shifted by two hours; settings from d3, evaluated once on d4",
+  "daily-ml*": "LightGBM ranks of 40 perpetuals for the coming week against linear, momentum and shuffled-label arms; free Binance history, screened on 2022-2023",
+  "volatility*": "LightGBM against HAR for the next hour's realised variance, BTC and ETH; free Binance history, screened on 2022-2023",
   "jump-reversal*": "Offline check of quotes 5 to 30 bp from the mid, filled by jumps and held for 1 to 30 minutes; d1-d4, stop rule fixed beforehand, not simulated",
   "diagnose-losses*": "Markouts of AS fills and forecast size by horizon, d1-d4",
   "reaction-speed*": "Plain AS at decision intervals of 100 and 10 ms and latencies of 5 and 1 ms, d3 and d4",
