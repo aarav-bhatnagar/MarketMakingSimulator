@@ -692,3 +692,41 @@ TEST_CASE("mmsim main: checks that hold on every day") {
     CHECK(r.n_run_dirs() == 0);
     CHECK_FALSE(fs::exists(r.ledger_path()));
 }
+
+TEST_CASE("mmsim main: the execution arm writes one row per parent, on development days only") {
+    const Repo r;
+    const std::vector<std::string> ex{"--set", "/arm=execution", "--set", "/execution/deadline_ms=5000", "--set",
+                                      "/execution/interval_ms=10000", "--set", "/as/gamma=0.001"};
+    CHECK_REFUSED(r.run_with(ex), "execution runs on development days only");
+    CHECK(r.ledger().empty());
+
+    // The same events on a development day.
+    auto ev = about_three_minutes();
+    const Ts back = kTestMidnight - 1'740'787'200'000'000;  // to 2025-03-01
+    for (Event& e : ev) e.local_ts_us -= back, e.exch_ts_us -= back;
+    const std::string dev = (r.root / "data/DEV.evt").string();
+    std::string err;
+    REQUIRE(write_evt(dev, make_evt_header(20250301, "BTCUSDT", 0.1, 0.001, 0), ev, err));
+    write_text(r.root / "data/x.json", R"({"arm": "execution", "warmup_min": 0,
+        "execution": {"deadline_ms": 5000, "interval_ms": 10000}})");
+    const auto go = [&](std::vector<std::string> extra) {
+        extra.insert(extra.begin(), {"mmsim", (r.root / "data/x.json").string(), dev, "--out", (r.root / "results/x").string()});
+        return r.run(extra);
+    };
+    const Outcome o = go({});
+    INFO(o.err);
+    REQUIRE(o.code == 0);
+    const fs::path dir = *fs::directory_iterator(r.root / "results/x");
+    const json s = json::parse(read_text(dir / "summary.json"));
+    const std::string csv = read_text(dir / "parents.csv");
+    CHECK(s["parents"]["started"].get<int>() > 5);
+    CHECK(std::count(csv.begin(), csv.end(), '\n') ==
+          1 + s["parents"]["started"].get<int>() + s["parents"]["not_started"].get<int>());
+    CHECK(json::parse(read_text(dir / "config.json"))["execution"]["deadline_ms"] == 5000);
+    CHECK_FALSE(default_config().contains("execution"));  // configs of the other arms are unchanged
+
+    CHECK(go({"--set", "/execution/signal=forecast"}).code == 2);       // no --sig
+    CHECK(go({"--set", "/exec/jitter_us=10"}).code == 2);
+    CHECK(go({"--set", "/execution/interval_ms=5000"}).code == 2);      // parents would overlap
+    CHECK(go({"--set", "/execution/typo=1"}).code == 2);
+}

@@ -31,6 +31,11 @@
 // (AS with both quotes widened by the extra half-spread, bisected until its maker
 // fill count is within fill_matched.tolerance of fill_matched.target_fills).
 //
+// Arm "execution" is another program in the same shell (SPEC §5.1): parent orders that must be
+// done by a deadline, set by the config section "execution" (defaults below; the sections "as"
+// and "fill_matched" are unused). It writes parents.csv, one row per parent, in place of
+// pnl_1min.csv and fills.csv, and runs on development days only.
+//
 // Exit codes: 0 ok, 1 I/O or input error, 2 usage or config error, 3 a run check failed,
 // 4 fill_matched found no match (the run directory is written and flagged), 5 test day
 // refused.
@@ -61,6 +66,7 @@
 #include "mmsim/backtest.hpp"
 #include "mmsim/event_source.hpp"
 #include "mmsim/fill_match.hpp"
+#include "mmsim/parent_exec.hpp"
 #include "mmsim/sig_file.hpp"
 #include "mmsim/version.hpp"
 
@@ -117,6 +123,24 @@ json default_config() {
         {"fill_matched", {{"target_fills", 0}, {"tolerance", 0.01}, {"max_iter", 12}, {"max_extra_ticks", 4096.0}}}};
 }
 
+// The section "execution" exists only in runs of that arm, so other configs are unchanged.
+json default_execution() {
+    return json{{"policy", "rest"},       // rest | cross (at arrival)
+                {"deadline_ms", 30000},
+                {"interval_ms", 40000},
+                {"notional", 1000.0},
+                {"sides", "random"},      // random | alternating
+                {"side_seed", 1},
+                {"ack_latency_us", 5000},
+                {"cross_book", "before"}, // before | after
+                {"repeg_bps", 0.0},
+                {"give_up_ms", 0},
+                {"stop_bps", 0.0},
+                {"signal", "none"},       // none | imbalance | forecast
+                {"cross_at", 0.0},
+                {"wait_at", 0.0}};
+}
+
 // Settings that exist in ticks and in basis points.
 struct UnitPair {
     const char *ticks, *bps;
@@ -134,6 +158,7 @@ bool effective_config(const json& user, json& cfg, std::string& err) {
         return user.contains(p) && !user.at(p).is_null();
     };
     cfg = default_config();
+    if (user.contains("arm") && user["arm"] == "execution") cfg["execution"] = default_execution();
     cfg.merge_patch(user);
     for (const UnitPair& u : kUnitPairs) {
         if (given(u.ticks) && given(u.bps)) {
@@ -164,14 +189,65 @@ struct RunCfg : DayConfig {
     std::uint64_t seed = 1;
     double extra = 0;  // in ticks, or in bp if bp.extra
     FillMatchConfig fm;
+    ParentConfig parents;  // arm "execution"
 };
+
+bool parse_execution(const json& x, RunCfg& c, std::string& err) {
+    const json known = default_execution();
+    for (const auto& [k, v] : x.items())
+        if (!known.contains(k)) {
+            err = "execution: unknown key " + k;
+            return false;
+        }
+    ParentConfig& p = c.parents;
+    p.exec = c.exec;
+    p.warmup_us = c.warmup_us;
+    p.step_us = c.step_us;
+    p.deadline_us = x.at("deadline_ms").get<Ts>() * 1000;
+    p.interval_us = x.at("interval_ms").get<Ts>() * 1000;
+    p.notional = x.at("notional").get<double>();
+    p.side_seed = x.at("side_seed").get<std::uint64_t>();
+    p.ack_us = x.at("ack_latency_us").get<Ts>();
+    p.policy.repeg_bps = x.at("repeg_bps").get<double>();
+    p.policy.give_up_us = x.at("give_up_ms").get<Ts>() * 1000;
+    p.policy.stop_bps = x.at("stop_bps").get<double>();
+    p.policy.cross_at = x.at("cross_at").get<double>();
+    p.policy.wait_at = x.at("wait_at").get<double>();
+    const auto pick = [&](const char* key, std::initializer_list<const char*> names) {
+        const std::string v = x.at(key).get<std::string>();
+        int i = 0;
+        for (const char* n : names) {
+            if (v == n) return i;
+            ++i;
+        }
+        err = std::string("bad execution.") + key;
+        return -1;
+    };
+    const int pol = pick("policy", {"rest", "cross"}), sides = pick("sides", {"random", "alternating"}),
+              book = pick("cross_book", {"before", "after"}), sg = pick("signal", {"none", "imbalance", "forecast"});
+    if (pol < 0 || sides < 0 || book < 0 || sg < 0) return false;
+    p.policy.cross_at_once = pol == 1;
+    p.alternate = sides == 1;
+    p.cross_book = static_cast<CrossBook>(book);
+    p.policy.signal = static_cast<ParentSignal>(sg);
+    const Ts trip = c.exec.latency.entry_us + c.exec.latency.cancel_us + p.ack_us;
+    if (c.exec.latency.jitter_us != 0) err = "execution needs exec.jitter_us = 0";
+    else if (p.ack_us < 0 || p.notional <= 0 || p.policy.repeg_bps < 0 || p.policy.give_up_us < 0 || p.policy.stop_bps < 0 ||
+             p.policy.cross_at < 0 || p.policy.wait_at < 0)
+        err = "execution: values must not be negative, notional must be positive";
+    else if (p.deadline_us < p.step_us + trip || p.interval_us % p.step_us != 0 ||
+             p.interval_us < p.deadline_us + p.step_us + c.exec.cancel_hold_us)
+        err = "execution: interval_ms must be a multiple of decision_ms and exceed the deadline by a decision step and the "
+              "cancel hold; the deadline must leave time for one decision and a crossing";
+    return err.empty();
+}
 
 bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
     try {
         c.name = j.at("name").get<std::string>();
         c.arm = j.at("arm").get<std::string>();
-        if (c.arm != "as" && c.arm != "flat" && c.arm != "fill_matched") {
-            err = "arm must be as | flat | fill_matched";
+        if (c.arm != "as" && c.arm != "flat" && c.arm != "fill_matched" && c.arm != "execution") {
+            err = "arm must be as | flat | fill_matched | execution";
             return false;
         }
         c.seed = j.at("seed").get<std::uint64_t>();
@@ -257,6 +333,7 @@ bool parse_cfg(const json& j, RunCfg& c, std::string& err) {
             err = "fill_matched is plain AS: as.alpha and as.beta must be 0";
             return false;
         }
+        if (c.arm == "execution") return parse_execution(j.at("execution"), c, err);
     } catch (const std::exception& ex) {
         err = ex.what();
         return false;
@@ -404,6 +481,76 @@ json summary_json(const RunCfg& rc, const EvtHeader& hdr, const DayResult& R, st
           {"liq_shortfall_lots", st.liq_shortfall_qty}}}};
 }
 
+json parents_json(const EvtHeader& hdr, const ParentResult& R, const std::vector<ParentRow>& rows, std::uint64_t n_events,
+                  double wall_s) {
+    std::vector<double> cost;
+    double fees = 0, notional = 0;
+    Qty maker = 0, taker = 0, shortfall = 0;
+    std::uint64_t in_time = 0, started = 0;
+    json reasons = json::object();
+    for (const ParentRow& r : rows) {
+        if (r.qty == 0) continue;
+        ++started;
+        in_time += r.in_time;
+        fees += r.fees;
+        notional += static_cast<double>(r.cash) * hdr.tick_size * hdr.lot_size;
+        maker += r.maker_qty;
+        taker += r.taker_qty;
+        shortfall += r.shortfall_qty;
+        if (r.complete) cost.push_back(r.cost_bps);
+        const char* why = to_string(r.reason);
+        reasons[why] = reasons.value(why, 0) + 1;
+    }
+    double mean = 0;
+    for (double c : cost) mean += c / static_cast<double>(cost.size());
+    std::sort(cost.begin(), cost.end());
+    const ExecStats& st = R.st;
+    return json{{"symbol", std::string(hdr.symbol, strnlen(hdr.symbol, sizeof hdr.symbol))},
+                {"date", hdr.date},
+                {"arm", "execution"},
+                {"events", n_events},
+                {"wall_s", wall_s},
+                {"parents",
+                 {{"started", started},
+                  {"not_started", R.not_started},
+                  {"incomplete", R.incomplete},
+                  {"in_time", in_time},
+                  {"mean_cost_bps", mean},
+                  {"p95_cost_bps", cost.empty() ? 0.0 : cost[(cost.size() - 1) * 95 / 100]},
+                  {"cross_reasons", reasons},
+                  {"maker_lots", maker},
+                  {"taker_lots", taker},
+                  {"shortfall_lots", shortfall},
+                  {"fees", fees},
+                  {"traded_notional", notional},
+                  {"mean_touch_lots", R.mean_touch}}},
+                {"decisions", R.decisions},
+                {"decisions_with_signal", R.signal_decisions},
+                {"orders",
+                 {{"submits", st.submits},
+                  {"rej_post_only", st.rej_post_only},
+                  {"rej_gap", st.rej_gap},
+                  {"cancel_requests", st.cancel_requests},
+                  {"dropped_prints", st.dropped_prints}}},
+                {"checks",
+                 {{"ledger_ok", R.ledger_ok}, {"engine_ok", R.engine_ok}, {"signal_ok", R.signal_ok}, {"cash_error", R.cash_error}}}};
+}
+
+void write_parents(const fs::path& file, const std::vector<ParentRow>& rows) {
+    std::ofstream o(file);
+    o << "parent,side,arrival_ts_us,arrival_mid_ticks,qty_lots,avg_px_ticks,maker_lots,taker_lots,fees,time_to_complete_us,"
+         "cost_bps,complete,in_time,orders,cancels,rejects,cross_reason,cross_decided_ts_us,cross_signal_ts_us,gap\n";
+    char b[384];
+    for (const ParentRow& r : rows) {
+        std::snprintf(b, sizeof b, "%u,%s,%lld,%.1f,%lld,%.6f,%lld,%lld,%.8f,%lld,%.8f,%d,%d,%u,%u,%u,%s,%lld,%lld,%d\n", r.idx,
+                      r.side == Side::Bid ? "buy" : "sell", (long long)r.arrival_ts, r.mid, (long long)r.qty, r.avg_px(),
+                      (long long)r.maker_qty, (long long)r.taker_qty, r.fees,
+                      (long long)(r.complete ? r.done_ts - r.arrival_ts : -1), r.cost_bps, r.complete, r.in_time, r.orders,
+                      r.cancels, r.rejects, to_string(r.reason), (long long)r.cross_decided_ts, (long long)r.cross_signal_ts, r.gap);
+        o << b;
+    }
+}
+
 // The whole program. `root` is the repository whose git state and test ledger are used.
 int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
     if (argc < 3) {
@@ -499,6 +646,8 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         std::fprintf(stderr, "refused: %s %u (SPEC 7.1): %s\n", sym.c_str(), hdr.date, why.c_str());
         return 5;
     };
+    const bool is_exec = rc.arm == "execution";
+    if (is_exec && test_day) return refuse("arm: execution runs on development days only");
     SigStream sig_stream;
     SigStream* sig = nullptr;
     if (!sig_path.empty()) {
@@ -569,6 +718,11 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         return 2;
     }
 
+    if (is_exec && rc.parents.policy.signal == ParentSignal::Forecast && !sig) {
+        std::fprintf(stderr, "execution.signal is forecast but no --sig was given\n");
+        return 2;
+    }
+
     // Run directory (created first, so that ledger lines can name it).
     const std::string run_id = utc_stamp("%Y%m%dT%H%M%SZ") + "_" + rc.name + "_" + sym + "_" + std::to_string(hdr.date);
     fs::path dir = fs::path(out_root) / run_id;
@@ -608,8 +762,17 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
     };
     FillMatchResult fm;
     const bool is_fm = rc.arm == "fill_matched";
+    std::vector<ParentRow> parents;
+    ParentResult PR;
     try {
-        if (is_fm) {
+        if (is_exec) {
+            ++n_sims;
+            const auto w0 = std::chrono::steady_clock::now();
+            PR = run_parents(rc.parents, hdr, src, scan, sig, parents);
+            wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
+            R.events = PR.events;  // for the message below
+            if (PR.events != scan.n_events) throw ReadFailed{};
+        } else if (is_fm) {
             fm = match_fills(rc.fm, [&](double x) { return simulate(x, "fill_matched_search"); });
             if (extra != fm.extra) simulate(fm.extra, "fill_matched_final");  // report the closest one
         } else {
@@ -670,6 +833,22 @@ int run_mmsim(int argc, const char* const* argv, const fs::path& root) {
         }
     }
     std::ofstream(dir / "meta.json") << meta.dump(2) << '\n';
+
+    if (is_exec) {
+        write_parents(dir / "parents.csv", parents);
+        json s = parents_json(hdr, PR, parents, scan.n_events, wall_s);
+        s["run_id"] = dir.filename().string();
+        s["stage"] = meta["stage"];
+        std::ofstream(dir / "summary.json") << s.dump(2) << '\n';
+        const json& q = s["parents"];
+        const bool ok = PR.ledger_ok && PR.engine_ok && PR.signal_ok;
+        std::printf("mmsim %s  parents=%llu  in time=%llu  incomplete=%llu  cost=%.4f bp  p95=%.4f  wall=%.1fs  checks %s  out=%s\n",
+                    s["run_id"].get<std::string>().c_str(), (unsigned long long)q["started"].get<std::uint64_t>(),
+                    (unsigned long long)q["in_time"].get<std::uint64_t>(), (unsigned long long)PR.incomplete,
+                    q["mean_cost_bps"].get<double>(), q["p95_cost_bps"].get<double>(), wall_s, ok ? "OK" : "FAIL",
+                    dir.string().c_str());
+        return ok ? 0 : 3;
+    }
 
     {
         std::ofstream o(dir / "pnl_1min.csv");

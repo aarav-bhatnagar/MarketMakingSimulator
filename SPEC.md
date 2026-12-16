@@ -257,6 +257,23 @@ Everything is configurable. These are the defaults:
   - AS skew comes through the reservation price.
   - **End of day (A1-S9).** Inventory left at the end of the day pays the taker fee **plus** the cost of walking the replayed book for `|q|`. That cost is booked inside the last 1-min return of the day, so it enters the Sharpe series (M5 books the exit cost, fees included, into the day's last 1-min return). The exit starts with `begin_liquidation(t)`: cancels go through the normal cancel latency (orders can still fill until they arrive) and new submits are rejected; the replay continues, then the book walk runs. Volume beyond the levels walked (shortfall) is priced `liq_shortfall_penalty_bps` = 50 bps worse than the last level walked. Scoring starts flat at warm-up end (t0 + 30 min). Sharpe is also reported with inventory marked at the liquidation side.
 
+### 5.1 Execution mode (`parent_exec.hpp/.cpp`, `mmsim` arm `execution`)
+
+Parent orders that must be done anyway. The question is what they cost, not what quoting earns.
+
+- **Schedule.** A parent arrives every `interval_ms` after the warm-up, buy or sell by a seeded coin (or alternating), with a fixed notional (default 1,000 USDT at the arrival mid, in whole lots) and a hard deadline `deadline_ms`. Parents do not overlap, so each is an independent trade from flat. Arrival times, sides, sizes and arrival mids do not depend on the policy, so runs are paired. A parent that would arrive in a reconnect gap is not started.
+- **Decisions** are taken on the 100 ms grid plus the model latency, the first moment at which a forecast stamped on the grid is visible (§3.2), and again when a cancel is confirmed. All policies share this grid. A decision made with a value that was not yet visible is counted and fails the run.
+- **Policy** (`execution` section of the config). `cross`: a market order at arrival. `rest`: a post-only order at the touch. It is moved when the touch is more than `repeg_bps` away from it, and replaced by a market order at the deadline, after `give_up_ms`, or once the mid has moved `stop_bps` against the parent. With `signal` = `imbalance` (top of book, read at the decision) or `forecast` (`.sig`), let x be the signal times the side, positive when the price is expected to move against the parent. Then `x >= cross_at` crosses, and `x <= -wait_at` keeps the order out of the book and delays every crossing except the one at the deadline.
+- **Resting orders** go through `ExecSim` without any change: same queue, latency, cancel models and maker fee.
+- **Crossing** walks the replayed book as it stands at the exchange arrival of the market order, taker fee on every level. `cross_book` = `before` (default) uses the last depth message before the arrival, like the activation of resting orders; `after` uses the first one that covers it. The walk removes no liquidity.
+- **No double execution.** Nothing new is sent while an earlier order could still fill.
+  - Move: cancel, wait for the `Cancelled` report (cancel arrival + `cancel_hold_us`), submit what is left.
+  - Cross with an order out: the cancel arrives at C, its confirmation is back at C + `ack_latency_us`, and the market order arrives one entry latency later. Its price levels are those at that arrival. Its quantity is what is left when `ExecSim` closes the old order, because a live confirmation already counts every earlier fill, including those whose print reaches us later.
+- **Deadline.** The last decision is taken early enough for this round trip, so the crossing arrives by the deadline. Only a gap can make a parent late.
+- **Output.** `parents.csv`, one row per parent: side, arrival mid, average price, maker and taker quantity, fees, time to complete, all-in cost in bp against the arrival mid with fees (maker 2 bp, taker 5 bp), reason for crossing. The rows must add up to the portfolio (position, cash, fees).
+- The arm runs on development days only; `jitter_us` must be 0.
+- **Study.** `scripts/execution_sim_study.py`; results in `results/summary/dev_execution_sim.md`.
+
 ## 6. Strategies
 
 **AS baseline** (rolling-horizon form):
