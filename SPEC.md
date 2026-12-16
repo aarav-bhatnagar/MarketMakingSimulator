@@ -217,7 +217,7 @@ The **randomized differential test** runs millions of random operations on both 
   - The `apply`, `apply+query` and `apply+io` modes are reported separately, with `apply+io` measured on a warm OS cache.
   - Headline numbers are measured only on an idle machine on AC power.
 - Per-op latency uses `__rdtsc` around each operation. The TSC frequency is calibrated against `steady_clock`, and the empty-timer overhead is measured and subtracted. Results are reported in ns as p50, p99 and p99.9.
-- Every optimisation is logged in `docs/PROJECT.md` §10 with before/after throughput and p99, for example "pooled nodes: p99 add X → Y ns".
+- Every optimisation is summarised in `docs/PROJECT.md` §9 with before and after throughput.
 - **Undefined-behaviour checks:** `.\build.bat asan` builds and runs the test suite with `/fsanitize=address`.
 
 ## 5. Execution model and assumptions
@@ -519,7 +519,7 @@ Commit and push to `origin/main` at the completion of each milestone. The front-
   - the randomized differential test passes over ≥ 10M random ops against v0;
   - the ASan test run is clean;
   - `mebench` reports orders/s and p50/p99/p99.9 per op for v0 vs optimised, on synthetic flow and on L3 flow derived from real data;
-  - the numbers are logged in PROJECT §10.
+  - the numbers are summarised in PROJECT §9.
 - [x] **M4 Execution sim.** `latency`, `exec_sim` (on the matching engine), `fees`, `portfolio`. *Accept:* unit tests for
   - queue depletion by trades and by each cancel-position model;
   - L2/phantom reconciliation (no double count after a trade);

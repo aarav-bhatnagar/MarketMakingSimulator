@@ -8,42 +8,32 @@
 
 **Does a machine-learned order-book signal make a market maker more profitable once realistic latency, fees and queue position are modelled?**
 
-This project replays real Binance BTC and ETH order-book data in an event-driven C++ simulator. It runs an Avellaneda-Stoikov market maker that uses LightGBM order-book-imbalance signals. The simulator models latency, exchange fees, queue-aware fills and inventory risk, and evaluates the strategy out of sample with walk-forward validation and block-bootstrap confidence intervals.
+This project replays real Binance BTC and ETH order-book data in an event-driven C++ simulator. An Avellaneda-Stoikov market maker quotes in it, with and without LightGBM forecasts. The simulator models latency, exchange fees, queue position and inventory risk.
 
-The **[project site](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)** is the best place to start. It explains the problem, the method and the results with interactive figures, for newcomers and practitioners alike. This repository holds the code and the full technical record.
+The **[project site](https://aarav-bhatnagar.github.io/MarketMakingSimulator/)** is the best place to start. It explains the problem and the method with interactive figures, and runs the same C++ engine in the browser.
 
-> **Status:** in development. Complete: data (M1), L2 order book (M2), L3 matching engine (M3), execution simulator (M4), features (M6). In progress: Avellaneda-Stoikov baseline (M5), LightGBM walk-forward (M7). See the [milestones](SPEC.md#12-milestones).
+## Status
 
-## Headline results
+The simulator is complete. Strategy research is in progress: on development days the forecast predicts the next second well, but it has not yet made market making more profitable. The final test dates have not been used, so no performance result is claimed. See the [findings so far](docs/PROJECT.md#7-findings-so-far).
 
-| Claim | Result | Evidence |
-|---|---|---|
-| Real market data replayed | **2.66B events** (2.58B L2 updates + 87M trades), 24 BTC/ETH days, Dec 2024 → Nov 2025 | [data summary](results/summary/data_summary.md) |
-| L2 book correctness | **0 mismatches** against exchange snapshots on all 24 days | `validate` (M2), [PROJECT §6.1](docs/PROJECT.md#61-l2-order-book-m2) |
-| L2 book rebuild throughput (10M+ BTC/ETH updates) | *pending M9* | run ID |
-| Matching engine: ops/s (v0 → optimised), real BTC L3 flow | 3.3M → 23.4M ops/s (preliminary, busy machine; re-measured in M9) | `results/m3/` |
-| Out-of-sample net Sharpe, AS → AS + LightGBM (95% CI) | *pending M8* | run ID |
+| Measure | Result |
+|---|---|
+| Market data replayed | **2.66 billion events** over 24 BTC and ETH days, December 2024 to November 2025 |
+| Order-book accuracy | **No mismatch** with an independent reference book at 112.4 million checkpoints |
+| Order-book replay speed | 94.1M events/s, median over 24 days (preliminary) |
+| Matching engine on real BTC order flow | 3.3M to 23.4M operations/s after optimisation (preliminary) |
+| Automated tests | 156 C++ tests, also run under AddressSanitizer, and 254 Python tests |
 
-Numbers are filled only from logged, reproducible runs. See [docs/PROJECT.md §11](docs/PROJECT.md#11-results).
+Preliminary speeds were measured on a busy machine and will be measured again on an idle one.
 
 ## Documentation
 
-| Read this | For |
+| Document | Contents |
 |---|---|
-| [**Project site**](https://aarav-bhatnagar.github.io/MarketMakingSimulator/) | **Start here.** Interactive explanation of the method and results |
-| [docs/PROJECT.md](docs/PROJECT.md) | Design and evaluation report: decisions, testing, performance, results with run IDs |
-| [docs/RESEARCH.md](docs/RESEARCH.md) | Quant research note: hypothesis, features, how LightGBM is used |
-| [SPEC.md](SPEC.md) | Technical specification: data formats, execution model, validation protocol, milestones |
-
-<details><summary>Development tooling (Claude Code)</summary>
-
-| File | Purpose |
-|---|---|
-| [CLAUDE.md](CLAUDE.md) | Conventions and rules for development sessions |
-| [.claude/PROMPT.md](.claude/PROMPT.md) | Reusable prompt that drives a session milestone by milestone |
-| [.claude/agents/](.claude/agents/) | Sub-agents: data, C++ engine, quant research, front end, backtest auditor |
-
-</details>
+| [Project site](https://aarav-bhatnagar.github.io/MarketMakingSimulator/) | Interactive explanation and browser simulator |
+| [Design and evaluation report](docs/PROJECT.md) | How it works, how it was checked, findings and limitations |
+| [Research note](docs/RESEARCH.md) | Market-making background, hypothesis, features and LightGBM |
+| [Specification](SPEC.md) | Data formats, execution rules and validation protocol |
 
 ## Repository map
 
@@ -102,4 +92,10 @@ set PYTHONPATH=python
 bin\release\validate.exe data\bin\BTCUSDT_20250601.evt
 ```
 
-Backtest commands will be added here as milestones M4–M7 land.
+Run a backtest on a development day:
+
+```bat
+bin\release\mmsim.exe configs\as_default.json data\bin\BTCUSDT_20241201.evt
+```
+
+Each run writes its settings, fills, profit and loss and summary to a new folder in `results/runs/`.
