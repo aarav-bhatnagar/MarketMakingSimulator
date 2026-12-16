@@ -139,7 +139,7 @@ class Study:
                 self.done[cell] = row
 
     def many(self, jobs):
-        with ThreadPoolExecutor(4) as ex:
+        with ThreadPoolExecutor(10) as ex:
             for f in [ex.submit(self.run, *j[:6], **(j[6] if len(j) > 6 else {})) for j in jobs]:
                 f.result()
         assert all(j[0] in self.done for j in jobs), "some runs failed"
