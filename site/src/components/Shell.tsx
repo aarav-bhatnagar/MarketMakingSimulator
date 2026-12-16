@@ -71,7 +71,7 @@ export function DetailPage({ page, headline, summary, children }: { page: PageKe
             </span>
           )}
           <div>
-            <div className="kicker">{me.title}</div>
+            {me.n && <div className="kicker">{me.title}</div>}
             <h1>{headline}</h1>
             <p className="summary">{summary}</p>
           </div>

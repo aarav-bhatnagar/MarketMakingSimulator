@@ -41,6 +41,8 @@ export interface SimParams {
   /** Signal weight; 0 is plain Avellaneda-Stoikov. */
   alpha: number
   warmup_min: number
+  /** Distance added to the model's quote on each side, in basis points of the price. */
+  extra_half_spread_bps: number
 }
 
 export const SUMMARY_KEYS = [
@@ -58,6 +60,8 @@ export const FILL = {
   mid_after_ticks: 9, position_after_lots: 10,
 } as const
 export const FILL_COLS = 11
+/** `source` of the fills that close the last position (mmsim::FillSource). */
+export const LIQUIDATION = 4
 
 /** Column offsets of one trace row (one per 100 ms decision). */
 export const TRACE = { ts_us: 0, mid_ticks: 1, equity: 2, position_lots: 3, bid_ticks: 4, ask_ticks: 5 } as const
@@ -66,6 +70,10 @@ export const TRACE_COLS = 6
 export interface SimResult {
   params: SimParams
   summary: SimSummary
+  /** Value bought and sold by our quotes, without the closing trade. */
+  traded: number
+  /** Time average of the absolute position, in orders. */
+  avg_position: number
   /** Row-major, FILL_COLS per row. */
   fills: Float64Array<ArrayBuffer>
   /** Row-major, TRACE_COLS per row; NaN bid or ask means no working quote. */
@@ -74,8 +82,8 @@ export interface SimResult {
   wall_ms: number
 }
 
-export type ToWorker = { type: 'run'; base: string; params: SimParams }
+/** `full` asks for the fills and the trace as well as the sums. */
+export type ToWorker = { base: string; params: SimParams; full: boolean }
 export type FromWorker =
-  | { type: 'status'; text: string }
   | { type: 'result'; result: SimResult }
   | { type: 'error'; message: string }

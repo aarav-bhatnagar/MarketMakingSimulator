@@ -18,26 +18,27 @@ export function Evaluation() {
   return (
     <DetailPage
       page="evaluation"
-      headline="The test is fixed before the answer is known"
+      headline="Fix the test before seeing the answer"
       summary={
         <>
-          Testing is <Term k="walkforward">walk-forward</Term>, as in <a href={pageHref('home', '#fig-7')}>Figure 7 of the overview</a>. Days,
-          grids and the primary comparison are frozen before the first test run.
+          The cost of a trade is how much worse its price was than the <Term k="mid">mid-price</Term> when the order was given, plus fees. The test
+          will compare that cost with and without the signal, for the same trades on days the model has never seen. This is{' '}
+          <Term k="walkforward">walk-forward</Term> testing, drawn in <a href={pageHref('home', '#fig-7')}>Figure 7 of the overview</a>.
         </>
       }
     >
       <Stats
         items={[
-          { v: '8', k: 'test days per symbol' },
-          { v: '1', k: 'primary comparison' },
-          { v: '10,000', k: 'paired bootstrap resamples, planned' },
+          { v: '8', k: 'test days per symbol: few, so intervals will be wide' },
+          { v: '1', k: 'comparison will carry the claim, named in advance' },
+          { v: '0', k: 'test days run so far' },
         ]}
       />
       {study && (
         <section id="development" aria-labelledby="dev-h">
           <div className="dsec">
             <h2 id="dev-h">
-              No setting that trades enough was profitable <span className="tag">Development data</span>
+              Settings on the development days <span className="tag">Development data</span>
             </h2>
             <Finding study={study} />
           </div>
@@ -65,11 +66,11 @@ export function Evaluation() {
         <div className="dsec">
           <h2 id="bs-h">Neighbouring minutes are not independent</h2>
           <p>
-            Treating autocorrelated minutes of profit as independent gives intervals that are too narrow. The{' '}
-            <Term k="bootstrap">block bootstrap</Term> resamples runs of consecutive minutes instead.
+            Results of neighbouring minutes are often related. Counting them as separate evidence makes a result look more certain than it is, so the{' '}
+            <Term k="bootstrap">block bootstrap</Term> resamples whole runs of minutes.
           </p>
         </div>
-        <Figure n={study ? '4.3' : '4.1'} illustrative caption="A stationary block bootstrap on 240 synthetic minutes. Change the block length and compare the interval width.">
+        <Figure n={study ? '4.3' : '4.1'} illustrative caption={<>Lengthen the blocks and compare the interval of the <Term k="sharpe">Sharpe ratio</Term> with the one that treats minutes as independent.</>}>
           <LazyFigure ratio={2} label={study ? 'Figure 4.3' : 'Figure 4.1'}>
             <BootstrapAnimation />
           </LazyFigure>
@@ -78,34 +79,38 @@ export function Evaluation() {
       <section aria-labelledby="pre-h">
         <div className="dsec">
           <h2 id="pre-h">What is fixed in advance</h2>
-          <p>Eight days is a small sample. No performance result is claimed yet.</p>
+          <p>With eight days, trying many variants and reporting the best would be enough to find something. These rules prevent that. No performance result is claimed yet.</p>
         </div>
         <Table
           title="Protocol"
           columns={['Item', 'Commitment']}
           rows={[
             ['Development days', 'The first four days of each symbol. They are never tested.'],
-            ['Pre-registration', 'Days, grids and the primary configuration are frozen and hashed into every run.'],
-            ['Test ledger', 'Every simulation of a test day is logged, reruns included.'],
-            ['Baseline', 'Plain Avellaneda–Stoikov gets the same search over its own parameters on the same day.'],
+            ['Pre-registration', 'Days, settings to try, the cost measure and the one comparison are frozen before the first test run. This has not happened yet.'],
+            ['Test ledger', 'The program refuses a test day without the frozen file, and logs every run, repeats included.'],
+            ['Fair comparison', 'The version without the signal is tuned on the same days with the same number of tries.'],
           ]}
         />
-        <ForPractitioners title="Objective and statistics (SPEC §7.1, §8)">
+        <ForPractitioners title="The statistics specified for the market-making comparison (SPEC §7.1, §8)">
+          <p>
+            SPEC defines these rules for comparing two market makers. The execution question will have its own measure and comparison, frozen in the same way;
+            the day, dependence and multiple-testing rules carry over.
+          </p>
           <ul>
             <li>
               Sharpe is the mean over the standard deviation of one-minute net PnL, annualised by √525,600. The exit cost falls inside
               the last minute of the day (A1-S9).
             </li>
             <li>
-              <b>Primary comparison:</b> h = 1 s, full features, LightGBM, no spread skew, base fees, 5 ms latency. Every ablation is
-              secondary: Holm-adjusted, or reported without significance language.
+              <b>Multiple testing:</b> exactly one primary comparison. Every other one is secondary: Holm-adjusted, or reported without significance
+              language.
             </li>
             <li>
-              <b>Selection</b> is on mean net PnL per minute subject to a minimum fill count, not on Sharpe, because a strategy with
-              negative edge can raise its Sharpe by trading less (A1-B6).
+              <b>Selection</b> is on mean net PnL per minute subject to a minimum fill count, not on Sharpe, because any strategy
+              that pays more than it earns can raise its Sharpe by trading less (A1-B6).
             </li>
             <li>
-              <b>Controls:</b> a flat arm, and a fill-matched AS arm widened until its fill count equals that of the learned arm.
+              <b>Controls:</b> no trading at all, and a version without the signal, widened until it has as many fills as the version with it.
             </li>
             <li>
               <b>Primary interval:</b> a studentised block bootstrap (Ledoit and Wolf, 2008) on the paired minute series, with

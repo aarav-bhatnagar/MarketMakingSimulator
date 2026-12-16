@@ -4,9 +4,9 @@
 // instances, accounting, and input validation. With --native DIR it also compares every run
 // directory in DIR, written by the native mmsim on the same market, exactly: all numbers in
 // summary.json that the browser reports, every row of fills.csv, and pnl_1min.csv against the
-// trace. Make them with
-//   python -m mmml.synth_market --evt TMP/demo.evt
-//   mmsim configs/as_default.json TMP/demo.evt --set /warmup_min=5 [--sig TMP/demo.sig] [--set ...] --out DIR
+// trace. The Simulator page prints the commands that make them (nativeCommand in src/sim/params.ts);
+// --commands prints those commands for settings that together change every parameter.
+// It also checks every statement the site makes about a setting, over that setting's whole range.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -14,6 +14,8 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { SimEngine } from '../src/sim/engine.ts'
+import { PARTS, breakEvenFee, compare, explain } from '../src/sim/explain.ts'
+import { DEFAULTS, PARAM, PARAMS, PRESETS, fromQuery, nativeCommand, toQuery } from '../src/sim/params.ts'
 import { checkDemo } from './check-demo.mjs'
 import { CANCEL_MODELS, FILL, FILL_COLS, TRACE, TRACE_COLS } from '../src/sim/types.ts'
 
@@ -29,9 +31,14 @@ const make = async () => {
   e.loadSignal(gz('signal.bin.gz'))
   return e
 }
-const base = {
-  gamma: 0.001, latency_us: 5000, maker_bps: 2, order_notional: 1000, q_max_units: 5, cancel_model: 0, alpha: 0,
-  warmup_min: manifest.warmup_min,
+const base = { ...DEFAULTS, warmup_min: manifest.warmup_min }
+const everything = {
+  extra_half_spread_bps: 0.1, maker_bps: -0.5, gamma: 0.005, latency_us: 200000, order_notional: 500, q_max_units: 2,
+  cancel_model: CANCEL_MODELS.back, alpha: 1.2,
+}
+if (process.argv.includes('--commands')) {
+  for (const s of [DEFAULTS, everything]) console.log(nativeCommand(s, manifest.warmup_min).join('\r\n'))
+  process.exit(0)
 }
 const hash = (r) =>
   createHash('sha256').update(JSON.stringify(r.summary)).update(new Uint8Array(r.fills.buffer)).update(new Uint8Array(r.trace.buffer)).digest('hex')
@@ -101,6 +108,7 @@ const cases = {
   front_fast: { ...base, gamma: 0.0001, latency_us: 0, cancel_model: CANCEL_MODELS.front, order_notional: 5000, q_max_units: 10 },
   back_slow_free: { ...base, gamma: 0.01, latency_us: 20000, cancel_model: CANCEL_MODELS.back, maker_bps: 0 },
   signal: { ...base, alpha: 1 },
+  wide: { ...base, extra_half_spread_bps: 0.3 },
 }
 const fresh = await make()
 const hashes = new Set()
@@ -117,9 +125,145 @@ for (const p of Object.values(cases).reverse()) assert.ok(hashes.has(hash(fresh.
 assert.equal(hashes.size, Object.keys(cases).length, 'parameters have no effect')
 assert.throws(() => e.run({ ...base, gamma: NaN }))
 assert.throws(() => e.run({ ...base, warmup_min: 60 }))
+assert.throws(() => e.run({ ...base, extra_half_spread_bps: -1 }))
 assert.throws(() => e.loadSlice(new Uint8Array(100)))
 assert.throws(() => e.run(base), 'a failed load leaves no slice behind')
 console.log('deterministic, accounting consistent, bad input refused')
+
+// --- the settings shown on the site
+{
+  const c = JSON.parse(readFileSync(join(site, '../configs/as_default.json'), 'utf8'))
+  assert.deepEqual(DEFAULTS, {
+    extra_half_spread_bps: c.as.extra_half_spread_ticks, maker_bps: c.exec.maker_bps, gamma: c.as.gamma, latency_us: c.exec.entry_latency_us,
+    order_notional: c.as.order_notional, q_max_units: c.as.q_max_units, cancel_model: CANCEL_MODELS[c.exec.cancel_model], alpha: c.as.alpha,
+  })
+  assert.equal(c.exec.taker_bps, 5)
+  for (const p of PARAMS) assert.ok(p.grid.includes(DEFAULTS[p.key]) && p.name && p.unit && p.what && p.effect && p.tradeoff, p.key)
+  for (const s of [...PRESETS.map((p) => ({ ...DEFAULTS, ...p.set })), everything]) assert.deepEqual(fromQuery(toQuery(s)), s, 'link round trip')
+  assert.equal(toQuery(DEFAULTS), '')
+  assert.deepEqual(fromQuery('?width=1e9&fee=abc&gamma=&cancels=sideways&other=1'), DEFAULTS, 'bad links fall back to the defaults')
+}
+
+// --- what the site says about each setting. Each text is repeated here, so it cannot change
+// without its check; each check uses a run at every value of the slider, the others at default.
+{
+  const cache = new Map()
+  const run = (o) => {
+    const k = JSON.stringify(o)
+    if (!cache.has(k)) cache.set(k, fresh.run({ ...base, ...o }))
+    return cache.get(k)
+  }
+  const says = (key, text, check) => {
+    assert.equal(PARAM[key].effect, text, `${key}: the text changed; change its check too`)
+    const rows = PARAM[key].grid.map((v) => [v, run({ [key]: v })])
+    check((get) => rows.map(([v, r]) => get(r, v)), (v) => run({ [key]: v }))
+    console.log(`statement holds over ${rows.length} runs: ${PARAM[key].name}`)
+  }
+  const up = (a) => a.every((v, i) => !i || v > a[i - 1])
+  const down = (a) => a.every((v, i) => !i || v < a[i - 1])
+  const fills = (r) => r.summary.fills
+  const fixed = (d) => (v) => v.toFixed(d)
+
+  says('extra_half_spread_bps', 'Fewer fills at every step: 568 at 0, 75 at 0.5 bp, none at 3 bp. Each unit traded earns more up to 1 bp (past that, three fills or fewer are left), yet the total earned from the spread falls after 0.1 bp.', (all, at) => {
+    assert.ok(down(all(fills)))
+    assert.deepEqual([0, 0.5, 3].map((v) => fills(at(v))), [568, 75, 0])
+    const one = PARAM.extra_half_spread_bps.grid.indexOf(1)
+    const per = all((r) => r.summary.spread_capture / r.traded)
+    assert.ok(up(per.slice(0, one + 1)) && per[one + 1] < per[one])
+    assert.ok(all(fills).slice(one + 1).every((v) => v <= 3))
+    assert.ok(down(all((r) => r.summary.spread_capture).slice(1)))
+    assert.ok(at(0.1).summary.spread_capture > at(0).summary.spread_capture)
+  })
+  says('maker_bps', 'The fills do not change at all, because this quoter ignores its fee. The cost rises in exact proportion.', (all, at) => {
+    const same = (r) => createHash('sha256').update(new Uint8Array(r.fills.map((v, i) => (i % FILL_COLS === FILL.fee ? 0 : v)).buffer)).digest('hex')
+    assert.equal(new Set(all(same)).size, 1)
+    const unit = at(1).summary.maker_fees
+    all((r, v) => assert.ok(Math.abs(r.summary.maker_fees - v * unit) < 1e-9))
+    all((r, v) => assert.ok(Math.abs(r.summary.maker_fees - (r.traded * v) / 1e4) < 1e-6))
+  })
+  says('gamma', 'The average position falls at every step, from 2.7 orders to 0.2. Fills rise at first, up to γ = 0.002, then fall to 18 at 0.1.', (all, at) => {
+    const pos = all((r) => r.avg_position)
+    assert.ok(down(pos))
+    assert.deepEqual([pos[0], pos.at(-1)].map(fixed(1)), ['2.7', '0.2'])
+    const k = PARAM.gamma.grid.indexOf(0.002)
+    assert.ok(up(all(fills).slice(0, k + 1)) && down(all(fills).slice(k)))
+    assert.equal(fills(at(0.1)), 18)
+  })
+  says('latency_us', 'No steady trend up to 100 ms: 561 to 614 fills. Beyond that, more quotes are refused on arrival (93 at 5 ms, 393 at 500 ms) and fills drop to 445.', (all, at) => {
+    const low = all(fills).slice(0, PARAM.latency_us.grid.indexOf(100000) + 1)
+    assert.deepEqual([Math.min(...low), Math.max(...low)], [561, 614])
+    assert.ok(!up(low) && !down(low))
+    const rej = (v) => at(v).summary.rej_post_only
+    assert.deepEqual([5000, 500000].map(rej), [93, 393])
+    assert.ok(up([100000, 200000, 500000].map(rej)) && down([100000, 200000, 500000].map((v) => fills(at(v)))))
+    assert.equal(fills(at(500000)), 445)
+  })
+  says('order_notional', 'The result per unit traded stays the same within 2%, so gains and losses scale with size. The cap binds at 10,000.', (all, at) => {
+    const per = all((r) => r.summary.pnl_net / r.traded)
+    assert.ok(Math.max(...per) / Math.min(...per) > 0.98 && Math.min(...per) / Math.max(...per) < 1.02)
+    assert.ok(up(all((r) => r.traded)) && up(all((r) => -r.summary.pnl_net)))
+    const s = at(10000).summary
+    assert.equal(s.order_size_lots, Math.floor(0.05 * s.median_touch_lots))
+    assert.ok(at(5000).summary.order_size_lots < s.order_size_lots)
+  })
+  says('q_max_units', 'More fills and a larger peak position up to 8 orders. Above 8 the fills stay the same, because the position never reaches 7 orders.', (all, at) => {
+    assert.ok(up(all(fills).slice(0, -1)) && up(all((r) => r.summary.max_abs_q_lots).slice(0, -1)))
+    const peak = (v) => at(v).summary.max_abs_q_lots / at(v).summary.order_size_lots
+    const noId = (r) => r.fills.filter((_, i) => i % FILL_COLS !== FILL.order_id) // one more quote is sent, so ids shift
+    for (const v of [8, 10, 20]) {
+      assert.ok(peak(v) < 7)
+      assert.deepEqual(noId(at(v)), noId(at(8)))
+    }
+  })
+  says('cancel_model', 'From back to uniform to front, fills rise from 557 to 568 to 613.', (all) => assert.deepEqual(all(fills), [557, 568, 613]))
+  says('alpha', 'Quotes are replaced more often at every step, 2,091 to 7,534. The loss on inventory halves by α = 3, but fills and fees rise: the net result is best at α = 1.', (all, at) => {
+    const sent = all((r) => r.summary.quotes_placed)
+    assert.ok(up(sent))
+    assert.deepEqual([sent[0], sent.at(-1)], [2091, 7534])
+    assert.equal((at(3).summary.inventory_pnl / at(0).summary.inventory_pnl).toFixed(1), '0.5')
+    assert.ok(fills(at(3)) > fills(at(0)) && at(3).summary.maker_fees > at(0).summary.maker_fees)
+    const net = all((r) => r.summary.pnl_net)
+    assert.equal(PARAM.alpha.grid[net.indexOf(Math.max(...net))], 1)
+  })
+
+  // Other statements: "about 0.24 bp" (extra width), Figure 2's caption, the steps of the guide.
+  const d = run({})
+  let w = 0, n = 0
+  for (let i = 0; i < d.trace.length; i += TRACE_COLS) {
+    const gap = d.trace[i + TRACE.ask_ticks] - d.trace[i + TRACE.bid_ticks]
+    if (gap === gap) { w += gap / 2 / d.trace[i + TRACE.mid_ticks]; n++ }
+  }
+  assert.equal(((w / n) * 1e4).toFixed(2), '0.24')
+  const times = d.summary.maker_fees / d.summary.spread_capture
+  assert.ok(times > 9.5 && times < 11.5, 'fees are about ten times the spread earned')
+  const free = (o) => run({ maker_bps: 0, ...o })
+  assert.ok(free({ order_notional: 5000 }).traded > 4 * free({}).traded)
+  assert.ok(free({ gamma: 1e-2 }).avg_position < free({}).avg_position / 2)
+  assert.ok(Math.abs(free({ alpha: 3 }).summary.inventory_pnl) < Math.abs(free({ alpha: 1 }).summary.inventory_pnl))
+  assert.ok(Math.abs(free({ alpha: 1 }).summary.inventory_pnl) < Math.abs(free({}).summary.inventory_pnl))
+  // The fee does not change the fills, so the fee that the reading calls break-even must give a zero result.
+  for (const r of cache.values()) {
+    if (!r.summary.fills) continue
+    if (r.summary.fills >= 30) assert.ok(r.summary.adverse_1s < 0, 'the price moves against fresh fills')
+    const be = breakEvenFee(r)
+    if (Math.abs(be) < 100) assert.ok(Math.abs(fresh.run({ ...r.params, maker_bps: be }).summary.pnl_net) < 1e-6, 'break-even fee')
+  }
+  // The reading agrees with the accounts in every run.
+  for (const r of cache.values()) {
+    const t = explain(r)
+    assert.ok(Math.abs(PARTS.reduce((a, p) => a + p.get(r.summary), 0) - r.summary.pnl_net) < 1e-6)
+    assert.ok(t.head.startsWith(r.summary.fills === 0 ? 'No trade' : r.summary.pnl_net >= 0 ? 'Made' : 'Lost'))
+    assert.ok(![t.head, t.next, ...t.lines].some((x) => /NaN|undefined|Infinity/.test(x)))
+  }
+  // The comparison names the right direction and a part that moved the same way.
+  for (const r of cache.values()) {
+    const t = compare(r, d), x = r.summary.pnl_net - d.summary.pnl_net
+    assert.ok(t.startsWith(Math.abs(x) < 0.05 ? 'The same result' : `${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${x > 0 ? 'better' : 'worse'}`), t)
+    const part = PARTS.map((p) => p.get(r.summary) - p.get(d.summary)).sort((a, b) => (b - a) * x)[0]
+    assert.ok(Math.abs(x) < 0.05 || (part * x > 0 && t.includes(part > 0 === t.includes('brought in') ? 'more' : 'less')), t)
+  }
+  console.log(`${cache.size} runs: reading and break-even fee agree with the accounts`)
+}
 
 const at = process.argv.indexOf('--native')
 if (at > 0) {
@@ -132,6 +276,7 @@ if (at > 0) {
     const r = fresh.run({
       gamma: c.as.gamma, latency_us: c.exec.entry_latency_us, maker_bps: c.exec.maker_bps, order_notional: c.as.order_notional,
       q_max_units: c.as.q_max_units, cancel_model: CANCEL_MODELS[c.exec.cancel_model], alpha: c.as.alpha, warmup_min: c.warmup_min,
+      extra_half_spread_bps: c.as.extra_half_spread_bps ?? 0,
     })
     const s = r.summary
     const pairs = {

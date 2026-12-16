@@ -8,7 +8,6 @@ const post = (m: FromWorker, transfer: Transferable[] = []) => self.postMessage(
 let engine: Promise<SimEngine> | null = null
 
 async function load(base: string): Promise<SimEngine> {
-  post({ type: 'status', text: 'Loading the engine and the synthetic market' })
   await fetchManifest(base) // refuses anything but the synthetic market
   const [e, slice, signal] = await Promise.all([
     SimEngine.create(),
@@ -23,9 +22,9 @@ async function load(base: string): Promise<SimEngine> {
 self.onmessage = async (ev: MessageEvent<ToWorker>) => {
   try {
     engine ??= load(ev.data.base)
-    const e = await engine
-    post({ type: 'status', text: 'Running' })
-    const result = e.run(ev.data.params)
+    const r = (await engine).run(ev.data.params)
+    // A range chart needs only the sums, not the fills and the trace.
+    const result = ev.data.full ? r : { ...r, fills: new Float64Array(), trace: new Float64Array() }
     post({ type: 'result', result }, [result.fills.buffer, result.trace.buffer])
   } catch (err) {
     engine = null

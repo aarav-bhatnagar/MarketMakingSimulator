@@ -6,21 +6,21 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 const GLOSSARY = {
   book: {
     term: 'Order book',
-    plain: 'The list of everyone currently waiting to buy (bids) and to sell (asks), grouped by price.',
-    pro: 'Here the L2 book: aggregate size per price level, rebuilt from Binance incremental depth updates and snapshots.',
+    plain: 'The list of all offers waiting to buy (bids) and to sell (asks), grouped by price.',
+    pro: 'Here the L2 book: total size per price, rebuilt from Binance depth updates and snapshots.',
   },
   bidask: {
     term: 'Bid and ask',
-    plain: 'The bid is the best price someone will pay right now; the ask is the cheapest price someone will sell at.',
+    plain: 'The bid is the highest price a waiting buyer offers; the ask is the lowest price a waiting seller accepts.',
   },
   spread: {
     term: 'Spread',
-    plain: 'The gap between the best ask and the best bid. A market maker earns it by buying at the bid and selling at the ask.',
+    plain: 'The gap between the lowest ask and the highest bid. Whoever trades at once pays half of it; whoever waits can earn it.',
     pro: 'Measured in ticks. BTCUSDT and ETHUSDT usually trade at a one-tick spread.',
   },
   mid: {
     term: 'Mid-price',
-    plain: 'Halfway between the best bid and the best ask: the usual "fair price right now".',
+    plain: 'Halfway between the best bid and the best ask, used as the reference price of the moment.',
   },
   tick: {
     term: 'Tick',
@@ -30,51 +30,61 @@ const GLOSSARY = {
   queue: {
     term: 'Queue priority',
     plain: 'At one price, orders are filled first come, first served. Joining late means waiting behind everyone already there.',
-    pro: 'Price-time (FIFO) priority. We rebuild exchange liquidity as phantom L3 orders so our order waits behind real volume.',
-  },
-  adverse: {
-    term: 'Adverse selection',
-    plain: 'Getting filled mostly when it hurts: someone sells to you just before the price drops, because they knew more.',
-    pro: 'Measured as the mid move 1 s after each of our fills, signed against us.',
+    pro: 'Price-time (FIFO) priority. Exchange liquidity is rebuilt as individual orders from aggregate data, so queue position is modelled, not observed.',
   },
   inventory: {
-    term: 'Inventory risk',
-    plain: 'A market maker that has bought more than it sold owns coins whose price can fall. The position is the risk.',
-    pro: 'Controlled by the AS reservation-price skew, a hard limit |q| ≤ q_max, and an end-of-day exit cost.',
+    term: 'Inventory',
+    plain: 'What we hold: bought minus sold, negative if we sold more. Its value changes with the price.',
+    pro: 'Controlled by the shift of the reservation price, a hard limit |q| ≤ q_max and the cost of closing at the end.',
+  },
+  spreadEarned: {
+    term: 'Spread earned',
+    plain: 'How much better than the mid-price our fills were, at the moment of each fill.',
+    pro: 'Sum over our fills of size × distance to the mid just before the filling event.',
+  },
+  inventoryResult: {
+    term: 'Inventory result',
+    plain: 'What the position gained or lost as the price moved after the fills. It is often negative: the price tends to move against a fresh fill.',
+    pro: 'Sum of position × change of the mid, accumulated on its own and checked against the cash account. The second statement holds in every run of the test on this market that has at least 30 fills.',
+  },
+  closing: {
+    term: 'Closing cost',
+    plain: 'At the end, the remaining position is sold or bought back at once, paying the spread and the higher taker fee.',
+  },
+  cross: {
+    term: 'Paying the spread',
+    plain: 'Accepting the best waiting offer. The trade is done at once, at a price half a spread worse than the mid-price.',
+    pro: 'Also called crossing the spread: a marketable order, which pays the taker fee.',
+  },
+  rest: {
+    term: 'Waiting (resting an order)',
+    plain: 'Placing an offer in the book until someone accepts it. The price is better, but the trade may never happen.',
+    pro: 'A passive limit order, which pays the maker fee and takes its place in the queue.',
   },
   sharpe: {
     term: 'Sharpe ratio',
-    plain: 'Average profit divided by how much profit wobbles. Higher means steadier money, not just more money.',
+    plain: 'Average profit divided by how much it varies. Higher means steadier, not only larger.',
     pro: 'mean / sd of 1-minute net PnL, annualised by √525,600, over all test days concatenated.',
-  },
-  oos: {
-    term: 'Out-of-sample',
-    plain: 'Tested on data the model never saw while it was built or tuned, like an exam with unseen questions.',
   },
   walkforward: {
     term: 'Walk-forward',
-    plain: 'Train on the past, test on the next day, then move one day forward and repeat. The model never peeks at the future.',
+    plain: 'Learn from past days, test on the next one, then move one day forward and repeat.',
     pro: 'Expanding training window d1…d(i−2), tuning on d(i−1), test d(i) traded once with frozen parameters.',
   },
   bootstrap: {
     term: 'Bootstrap',
-    plain: 'Estimating how uncertain a number is by recomputing it many times on reshuffled copies of the data.',
+    plain: 'Estimating how uncertain a number is by recomputing it on many random re-draws of the data.',
     pro: 'Stationary block bootstrap (Politis–Romano): random-length blocks keep the autocorrelation of minute PnL.',
   },
   gbm: {
     term: 'LightGBM / gradient boosting',
-    plain: 'A forecaster built from many small yes/no decision trees, each one correcting the mistakes of the ones before.',
+    plain: 'A forecaster made of many small decision trees, each one correcting the errors left by those before it.',
     pro: 'LightGBM 4.7, L2 objective, seeded and deterministic; tree count by early stopping on the validation day.',
   },
   obi: {
     term: 'Order-book imbalance',
-    plain: 'Is there more waiting to buy than to sell near the price? Lots more buyers often means the price is about to tick up.',
-    pro: 'OBI_n = (Σbid_n − Σask_n)/(Σbid_n + Σask_n) over the top n levels, in lots; ranges from −1 to +1.',
-  },
-  latency: {
-    term: 'Latency',
-    plain: 'The delay between deciding to act and the exchange seeing it. In that gap the market can move against you.',
-    pro: '5 ms entry latency with jitter (swept to ≥ 50 ms); real feed latency replayed from exchange vs receipt timestamps.',
+    plain: 'The balance between size waiting to buy and size waiting to sell: +1 is all buyers, −1 all sellers.',
+    pro: 'OBI_n = (Σbid_n − Σask_n)/(Σbid_n + Σask_n) over the best n prices, in lots.',
   },
   maker: {
     term: 'Maker / taker',
